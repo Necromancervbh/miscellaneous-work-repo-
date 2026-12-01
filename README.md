@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Correlation Analytics Service**](./projects/anomaly-correlation-analytics-service/) | `Data Science` | Python / FastAPI | Aggregates and visualizes correlation metrics across multiple models. |
 | [**Anomaly Correlation Model Training Service**](./projects/anomaly-correlation-model-training/) | `Data Science` | Python / FastAPI / PyTorch | Trains and version-controls anomaly detection models from pipeline data. |
 | [**Anomaly Correlation Data Pipeline**](./projects/anomaly-correlation-data-pipeline/) | `Data Science` | Python / FastAPI / Pandas | ETL pipeline that enriches streams with Kalman smoothing and TF‑IDF features. |
 | [**Anomaly Correlation Monitoring Service**](./projects/anomaly-correlation-monitoring-service/) | `Data Science` | Python / FastAPI / Pandas | Aggregates scores, smooths with Kalman, forecasts trends via STL and Bayesian inference. |
