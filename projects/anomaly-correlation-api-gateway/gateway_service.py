@@ -1,168 +1,265 @@
 import os
-import time
-import json
 import logging
-from typing import Any, Dict, Optional
+import time
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any
 
+import jwt  # PyJWT
 import httpx
-import jwt
-import redis
-from fastapi import FastAPI, Depends, Header, HTTPException, Request, status
+import redis.asyncio as redis
+from fastapi import (
+    FastAPI,
+    Depends,
+    HTTPException,
+    status,
+    Request,
+    Header,
+    BackgroundTasks,
+)
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, ValidationError
-from celery import Celery
-from celery.result import AsyncResult
+from pydantic import BaseModel, BaseSettings, Field, ValidationError
 
-# --------------------------------------------------------------------------- #
+# ----------------------------------------------------------------------
 # Configuration
-# --------------------------------------------------------------------------- #
+# ----------------------------------------------------------------------
 
-class Settings:
-    JWT_SECRET: str = os.getenv("JWT_SECRET", "supersecret")
-    JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    CELERY_BROKER_URL: str = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/1")
-    CELERY_RESULT_BACKEND: str = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/2")
-    ML_SERVICE_URL: str = os.getenv("ML_SERVICE_URL", "http://localhost:8001")
-    ENSEMBLE_SERVICE_URL: str = os.getenv("ENSEMBLE_SERVICE_URL", "http://localhost:8002")
-    EXPLAIN_SERVICE_URL: str = os.getenv("EXPLAIN_SERVICE_URL", "http://localhost:8003")
-    NOTIFIER_SERVICE_URL: str = os.getenv("NOTIFIER_SERVICE_URL", "http://localhost:8004")
-    RATE_LIMIT_CAPACITY: int = int(os.getenv("RATE_LIMIT_CAPACITY", "10"))   # tokens
-    RATE_LIMIT_REFILL_RATE: float = float(os.getenv("RATE_LIMIT_REFILL_RATE", "1"))  # tokens per second
-    CACHE_TTL_SECONDS: int = int(os.getenv("CACHE_TTL_SECONDS", "300"))  # 5 minutes
+
+class Settings(BaseSettings):
+    # JWT settings
+    jwt_secret_key: str = Field(..., env="JWT_SECRET_KEY")
+    jwt_algorithm: str = Field("HS256", env="JWT_ALGORITHM")
+    jwt_access_token_expires_minutes: int = Field(60, env="JWT_ACCESS_TOKEN_EXPIRES_MINUTES")
+
+    # Redis settings for rate limiting
+    redis_url: str = Field("redis://localhost:6379/0", env="REDIS_URL")
+    rate_limit_requests: int = Field(30, env="RATE_LIMIT_REQUESTS")
+    rate_limit_seconds: int = Field(60, env="RATE_LIMIT_SECONDS")
+
+    # Downstream services URLs
+    training_service_url: str = Field(..., env="TRAINING_SERVICE_URL")
+    pipeline_service_url: str = Field(..., env="PIPELINE_SERVICE_URL")
+    dashboard_service_url: str = Field(..., env="DASHBOARD_SERVICE_URL")
+    alerting_service_url: str = Field(..., env="ALERTING_SERVICE_URL")
+
+    # Celery broker URL
+    celery_broker_url: str = Field("redis://localhost:6379/1", env="CELERY_BROKER_URL")
+    celery_backend_url: str = Field("redis://localhost:6379/2", env="CELERY_BACKEND_URL")
+
+    class Config:
+        env_file = ".env"
+        case_sensitive = True
+
 
 settings = Settings()
 
-# --------------------------------------------------------------------------- #
+# ----------------------------------------------------------------------
 # Logging
-# --------------------------------------------------------------------------- #
+# ----------------------------------------------------------------------
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("gateway")
 
-# --------------------------------------------------------------------------- #
-# External Clients
-# --------------------------------------------------------------------------- #
-
-redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True)
-http_client = httpx.AsyncClient()
-celery_app = Celery(
-    "gateway_tasks",
-    broker=settings.CELERY_BROKER_URL,
-    backend=settings.CELERY_RESULT_BACKEND,
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
+logger = logging.getLogger("gateway_service")
 
-# --------------------------------------------------------------------------- #
-# JWT Authentication
-# --------------------------------------------------------------------------- #
+# ----------------------------------------------------------------------
+# JWT utilities
+# ----------------------------------------------------------------------
 
-security = HTTPBearer()
 
-def decode_jwt(token: str) -> Dict[str, Any]:
+def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    """
+    Create a JWT access token.
+
+    :param data: Payload to encode.
+    :param expires_delta: Optional expiration delta.
+    :return: Encoded JWT string.
+    """
+    to_encode = data.copy()
+    now = datetime.utcnow()
+    if expires_delta:
+        expire = now + expires_delta
+    else:
+        expire = now + timedelta(minutes=settings.jwt_access_token_expires_minutes)
+    to_encode.update({"exp": expire, "iat": now})
+    encoded_jwt = jwt.encode(to_encode, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    return encoded_jwt
+
+
+def decode_access_token(token: str) -> Dict[str, Any]:
+    """
+    Decode a JWT access token.
+
+    :param token: JWT string.
+    :return: Decoded payload.
+    :raises HTTPException: If token is invalid or expired.
+    """
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
         return payload
     except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has expired"
+        )
     except jwt.InvalidTokenError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+        )
+
+
+# ----------------------------------------------------------------------
+# Authentication dependency
+# ----------------------------------------------------------------------
+
+
+security = HTTPBearer(auto_error=False)
+
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> Dict[str, Any]:
-    token = credentials.credentials
-    payload = decode_jwt(token)
-    if "sub" not in payload:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
-    return {"user_id": str(payload["sub"]), "scopes": payload.get("scopes", [])}
+    """
+    FastAPI dependency that validates JWT and returns user payload.
 
-# --------------------------------------------------------------------------- #
-# Rate Limiting (Token Bucket)
-# --------------------------------------------------------------------------- #
-
-def _rate_limit_key(user_id: str) -> str:
-    return f"rl:{user_id}"
-
-def _get_bucket_state(user_id: str) -> Dict[str, Any]:
-    raw = redis_client.hgetall(_rate_limit_key(user_id))
-    if not raw:
-        return {"tokens": settings.RATE_LIMIT_CAPACITY, "timestamp": time.time()}
-    return {
-        "tokens": float(raw.get("tokens", settings.RATE_LIMIT_CAPACITY)),
-        "timestamp": float(raw.get("timestamp", time.time())),
-    }
-
-def _save_bucket_state(user_id: str, tokens: float, timestamp: float) -> None:
-    redis_client.hmset(_rate_limit_key(user_id), {"tokens": tokens, "timestamp": timestamp})
-
-def enforce_rate_limit(user: Dict[str, Any]) -> None:
-    user_id = user["user_id"]
-    bucket = _get_bucket_state(user_id)
-    now = time.time()
-    elapsed = now - bucket["timestamp"]
-    # Refill tokens: tokens = min(capacity, tokens + rate * elapsed)
-    tokens = min(
-        settings.RATE_LIMIT_CAPACITY,
-        bucket["tokens"] + settings.RATE_LIMIT_REFILL_RATE * elapsed,
-    )
-    if tokens < 1:
+    :param credentials: Authorization header credentials.
+    :return: User payload dictionary.
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded",
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated"
         )
-    tokens -= 1  # consume one token
-    _save_bucket_state(user_id, tokens, now)
+    token = credentials.credentials
+    payload = decode_access_token(token)
+    # Ensure required fields exist
+    if "sub" not in payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token missing subject"
+        )
+    return payload
 
-# --------------------------------------------------------------------------- #
-# Caching
-# --------------------------------------------------------------------------- #
 
-def _cache_key(user_id: str, endpoint: str, payload: Dict[str, Any]) -> str:
-    payload_str = json.dumps(payload, sort_keys=True)
-    return f"cache:{user_id}:{endpoint}:{payload_str}"
+# ----------------------------------------------------------------------
+# Rate limiting dependency
+# ----------------------------------------------------------------------
 
-async def get_cached_response(key: str) -> Optional[Dict[str, Any]]:
-    raw = redis_client.get(key)
-    if raw:
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-    return None
 
-def set_cached_response(key: str, response: Dict[str, Any]) -> None:
-    redis_client.setex(key, settings.CACHE_TTL_SECONDS, json.dumps(response))
+redis_client: Optional[redis.Redis] = None
 
-# --------------------------------------------------------------------------- #
-# Pydantic Models
-# --------------------------------------------------------------------------- #
 
-class PredictRequest(BaseModel):
-    data: Dict[str, Any] = Field(..., description="Input features for prediction")
+async def get_redis() -> redis.Redis:
+    global redis_client
+    if redis_client is None:
+        redis_client = redis.from_url(settings.redis_url, decode_responses=True)
+    return redis_client
 
-class PredictResponse(BaseModel):
-    prediction: Any
-    model: str
 
-class ExplainRequest(BaseModel):
-    data: Dict[str, Any] = Field(..., description="Input features to explain")
-    method: Optional[str] = Field(None, description="Explainability method")
+async def rate_limiter(user: Dict[str, Any]) -> None:
+    """
+    Enforces per-user rate limiting using Redis.
 
-class ExplainResponse(BaseModel):
-    explanation: Any
+    Formula: allowed_requests = rate_limit_requests per rate_limit_seconds.
+    """
+    redis_conn = await get_redis()
+    user_id = str(user["sub"])
+    key = f"rl:{user_id}"
+    try:
+        # Use a Lua script to ensure atomicity of INCR and EXPIRE
+        script = """
+        local current = redis.call('INCR', KEYS[1])
+        if tonumber(current) == 1 then
+            redis.call('EXPIRE', KEYS[1], ARGV[1])
+        end
+        return current
+        """
+        current = await redis_conn.eval(script, 1, key, settings.rate_limit_seconds)
+        if int(current) > settings.rate_limit_requests:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded",
+            )
+    except redis.RedisError as e:
+        logger.error(f"Redis error during rate limiting: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiting service unavailable",
+        )
 
-class NotifyRequest(BaseModel):
-    user_id: str
-    message: str
 
-class TaskStatusResponse(BaseModel):
-    task_id: str
-    status: str
-    result: Optional[Any] = None
+# ----------------------------------------------------------------------
+# Celery configuration
+# ----------------------------------------------------------------------
 
-# --------------------------------------------------------------------------- #
-# Celery Tasks
-# --------------------------------------------------------------------------- #
 
-@celery_app.task(name="tasks.ensemble_predict")
-def ensemble_predict_task(payload: Dict[str
+from celery import Celery
+
+celery_app = Celery(
+    "gateway_tasks",
+    broker=settings.celery_broker_url,
+    backend=settings.celery_backend_url,
+)
+
+
+@celery_app.task(name="gateway.long_running_task")
+def long_running_task(task_name: str, payload: dict) -> dict:
+    """
+    Example Celery task placeholder.
+    In a real deployment, this would trigger actual processing.
+    """
+    logger.info(f"Started Celery task {task_name} with payload {payload}")
+    # Simulate work
+    time.sleep(5)
+    result = {"status": "completed", "task": task_name, "payload": payload}
+    logger.info(f"Completed Celery task {task_name}")
+    return result
+
+
+# ----------------------------------------------------------------------
+# Request models
+# ----------------------------------------------------------------------
+
+
+class TrainingRequest(BaseModel):
+    model_name: str = Field(..., min_length=1)
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PipelineRequest(BaseModel):
+    pipeline_id: str = Field(..., min_length=1)
+    data: Dict[str, Any] = Field(...)
+
+
+class DashboardQuery(BaseModel):
+    metric: str = Field(..., min_length=1)
+    start_time: datetime
+    end_time: datetime
+
+
+class AlertRequest(BaseModel):
+    severity: str = Field(..., regex="^(low|medium|high)$")
+    message: str = Field(..., min_length=1)
+
+
+# ----------------------------------------------------------------------
+# FastAPI application
+# ----------------------------------------------------------------------
+
+
+app = FastAPI(title="Anomaly Correlation API Gateway")
+
+
+# ----------------------------------------------------------------------
+# Helper for proxying requests
+# ----------------------------------------------------------------------
+
+
+async def proxy_request(
+    method: str,
+    url: str,
+    json_body: Optional[dict] = None,
+    headers: Optional[dict] = None,
+) -> Any:
+    """
+    Proxy an HTTP request to a downstream service.
+
+    :param method: HTTP method (GET
