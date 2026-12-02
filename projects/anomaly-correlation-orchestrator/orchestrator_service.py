@@ -1,218 +1,222 @@
-import asyncio
-import json
 import os
-import uuid
+import json
+import hashlib
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-import httpx
 import jwt
-import redis.asyncio as redis
-from fastapi import (
-    BackgroundTasks,
-    Depends,
-    FastAPI,
-    HTTPException,
-    Request,
-    WebSocket,
-    WebSocketDisconnect,
-    status,
-)
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, ValidationError
+import redis
+from cachetools import LRUCache, cached
+from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, Field, validator
 
-# ----------------------------- Configuration -----------------------------
+# --------------------------- Configuration ---------------------------
 
-JWT_SECRET = os.getenv("JWT_SECRET", "supersecretkey")
+JWT_SECRET = os.getenv("JWT_SECRET", "your-secret-key")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-JWT_EXP_DELTA_SECONDS = int(os.getenv("JWT_EXP_DELTA_SECONDS", "3600"))
-
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-REDIS = redis.from_url(REDIS_URL, decode_responses=True)
+RATE_LIMIT_MAX = int(os.getenv("RATE_LIMIT_MAX", "100"))          # max requests
+RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))    # seconds
 
-# External services (replace with actual URLs)
-FORECASTING_SERVICE_URL = os.getenv("FORECASTING_SERVICE_URL", "http://localhost:8001/forecast")
-CLUSTERING_SERVICE_URL = os.getenv("CLUSTERING_SERVICE_URL", "http://localhost:8002/cluster")
-SHAP_SERVICE_URL = os.getenv("SHAP_SERVICE_URL", "http://localhost:8003/shap")
+# Redis connection (singleton)
+redis_client = redis.from_url(REDIS_URL, decode_responses=True)
 
-# Rate limiting configuration
-RATE_LIMIT = int(os.getenv("RATE_LIMIT", "30"))  # requests per minute per user
-RATE_LIMIT_WINDOW = 60  # seconds
+# LRU cache for recent results (max 1024 entries)
+result_cache = LRUCache(maxsize=1024)
 
-# ----------------------------- Models -----------------------------
+# FastAPI app
+app = FastAPI(title="Anomaly Correlation Orchestrator")
 
-class JobRequest(BaseModel):
-    """Input payload for a new job."""
-    data: List[float] = Field(..., description="Time‑series data points")
-    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
-
-
-class JobResult(BaseModel):
-    """Aggregated result from all downstream services."""
-    job_id: str
-    forecast: Any
-    clusters: Any
-    shap: Any
-    completed_at: datetime
-
-
-class ProgressMessage(BaseModel):
-    """Message sent over WebSocket to indicate progress."""
-    job_id: str
-    status: str
-    detail: Optional[str] = None
-    progress: Optional[int] = None  # 0‑100
-
-
-# ----------------------------- Security -----------------------------
+# --------------------------- Security ---------------------------
 
 security = HTTPBearer()
 
 
-def create_jwt_token(user_id: str) -> str:
-    """Create a signed JWT token."""
-    payload = {
-        "sub": user_id,
-        "exp": datetime.utcnow() + timedelta(seconds=JWT_EXP_DELTA_SECONDS),
-        "iat": datetime.utcnow(),
-    }
-    token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-    return token
-
-
-def decode_jwt_token(token: str) -> Dict[str, Any]:
-    """Decode and verify a JWT token."""
+def decode_jwt(token: str) -> Dict[str, Any]:
+    """
+    Decode JWT token and return payload.
+    Raises HTTPException if token is invalid or expired.
+    """
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired"
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired",
         )
     except jwt.InvalidTokenError:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token"
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token",
         )
 
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-) -> str:
-    """Extract user identifier from JWT token."""
+) -> Dict[str, Any]:
+    """
+    FastAPI dependency that extracts and validates JWT token.
+    Returns the token payload (must contain 'sub' as user identifier).
+    """
     token = credentials.credentials
-    payload = decode_jwt_token(token)
-    user_id: str = payload.get("sub")
-    if not user_id:
+    payload = decode_jwt(token)
+    if "sub" not in payload:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="User ID missing in token"
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token payload missing 'sub' claim",
         )
-    return user_id
+    return payload
 
 
-# ----------------------------- Rate Limiting -----------------------------
+# --------------------------- Rate Limiting ---------------------------
 
-async def rate_limiter(user_id: str):
-    """Simple fixed‑window rate limiter using Redis."""
-    key = f"rl:{user_id}"
-    current = await REDIS.incr(key)
-    if current == 1:
-        await REDIS.expire(key, RATE_LIMIT_WINDOW)
-    if current > RATE_LIMIT:
-        ttl = await REDIS.ttl(key)
+def rate_limit(user_id: str) -> None:
+    """
+    Simple fixed window rate limiter using Redis.
+    Increments a counter keyed by user_id and sets an expiry equal to the window.
+    Raises HTTPException if limit exceeded.
+    """
+    key = f"rate_limit:{user_id}"
+    try:
+        # Use pipeline for atomicity
+        with redis_client.pipeline() as pipe:
+            pipe.incr(key, 1)
+            pipe.expire(key, RATE_LIMIT_WINDOW)
+            current, _ = pipe.execute()
+    except redis.RedisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Rate limit service unavailable: {exc}",
+        )
+    if current > RATE_LIMIT_MAX:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Rate limit exceeded. Try again in {ttl}s",
+            detail="Rate limit exceeded",
         )
-    return
 
 
-# ----------------------------- Job Management -----------------------------
+async def enforce_rate_limit(
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> None:
+    """
+    FastAPI dependency that enforces per‑user rate limiting.
+    """
+    user_id = str(user["sub"])
+    rate_limit(user_id)
 
-class JobManager:
-    """Manages background jobs and progress reporting."""
 
-    def __init__(self):
-        self.active_jobs: Dict[str, asyncio.Task] = {}
-        self.progress_subscribers: Dict[str, List[WebSocket]] = {}
-        self.lock = asyncio.Lock()
+# --------------------------- Request Models ---------------------------
 
-    async def submit_job(self, user_id: str, payload: JobRequest) -> str:
-        job_id = str(uuid.uuid4())
-        task = asyncio.create_task(self._run_job(job_id, user_id, payload))
-        async with self.lock:
-            self.active_jobs[job_id] = task
-        return job_id
+class AnomalyRequest(BaseModel):
+    """
+    Model representing a request to the orchestrator.
+    """
+    data: Dict[str, Any] = Field(..., description="Payload containing anomaly data")
+    request_type: str = Field(..., description="One of: analytics, training, alerting")
 
-    async def _run_job(self, job_id: str, user_id: str, payload: JobRequest):
-        """Orchestrates calls to downstream services, updates progress, and caches result."""
-        try:
-            await self._publish_progress(job_id, "started", progress=0)
+    @validator("request_type")
+    def validate_request_type(cls, v: str) -> str:
+        allowed = {"analytics", "training", "alerting"}
+        if v not in allowed:
+            raise ValueError(f"request_type must be one of {allowed}")
+        return v
 
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                # 1. Forecasting
-                await self._publish_progress(job_id, "forecasting", progress=10)
-                forecast_resp = await client.post(
-                    FORECASTING_SERVICE_URL,
-                    json={"data": payload.data, "metadata": payload.metadata},
-                )
-                forecast_resp.raise_for_status()
-                forecast = forecast_resp.json()
 
-                # 2. Clustering
-                await self._publish_progress(job_id, "clustering", progress=40)
-                cluster_resp = await client.post(
-                    CLUSTERING_SERVICE_URL,
-                    json={"data": payload.data, "metadata": payload.metadata},
-                )
-                cluster_resp.raise_for_status()
-                clusters = cluster_resp.json()
+# --------------------------- Caching ---------------------------
 
-                # 3. SHAP insights
-                await self._publish_progress(job_id, "shap", progress=70)
-                shap_resp = await client.post(
-                    SHAP_SERVICE_URL,
-                    json={"data": payload.data, "metadata": payload.metadata},
-                )
-                shap_resp.raise_for_status()
-                shap = shap_resp.json()
+def _hash_request(req: AnomalyRequest) -> str:
+    """
+    Create a deterministic hash for a request.
+    Formula: SHA256( json.dumps(sorted(data), separators=(',',':')) + request_type )
+    """
+    # Sort the data dict to ensure deterministic ordering
+    data_str = json.dumps(req.data, sort_keys=True, separators=(",", ":"))
+    raw = f"{data_str}|{req.request_type}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-            result = JobResult(
-                job_id=job_id,
-                forecast=forecast,
-                clusters=clusters,
-                shap=shap,
-                completed_at=datetime.utcnow(),
-            )
-            await REDIS.set(f"job:{job_id}:result", result.json())
-            await self._publish_progress(job_id, "completed", progress=100, detail="Job finished")
-        except httpx.HTTPError as exc:
-            await self._publish_progress(
-                job_id,
-                "error",
-                progress=100,
-                detail=f"HTTP error: {str(exc)}",
-            )
-        except Exception as exc:
-            await self._publish_progress(
-                job_id,
-                "error",
-                progress=100,
-                detail=f"Unexpected error: {str(exc)}",
-            )
-        finally:
-            async with self.lock:
-                self.active_jobs.pop(job_id, None)
 
-    async def _publish_progress(
-        self,
-        job_id: str,
-        status: str,
-        progress: Optional[int] = None,
-        detail: Optional[str] = None,
-    ):
-        """Store progress in Redis and push to any open WebSocket connections."""
-        msg = ProgressMessage(
-            job_id=job_id, status=status, progress=progress, detail=detail
-        ).json()
-        await REDIS.set(f"job:{job_id}:progress", msg)
-        # Broadcast to WebSocket subscribers
+def cache_result(key: str, result: Any) -> None:
+    """
+    Store result in LRU cache.
+    """
+    result_cache[key] = {
+        "timestamp": datetime.utcnow().isoformat(),
+        "result": result,
+    }
+
+
+def get_cached_result(key: str) -> Optional[Dict[str, Any]]:
+    """
+    Retrieve cached result if present.
+    """
+    return result_cache.get(key)
+
+
+# --------------------------- Queueing ---------------------------
+
+def enqueue_task(service: str, payload: Dict[str, Any]) -> None:
+    """
+    Push a JSON payload onto a Redis list representing a service queue.
+    Queue name: f"queue:{service}"
+    """
+    queue_name = f"queue:{service}"
+    try:
+        redis_client.rpush(queue_name, json.dumps(payload))
+    except redis.RedisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Failed to enqueue task for {service}: {exc}",
+        )
+
+
+def process_and_queue(request: AnomalyRequest, user_id: str) -> Dict[str, Any]:
+    """
+    Core logic:
+    1. Check cache.
+    2. If miss, enqueue request to appropriate service.
+    3. Return placeholder response with queue acknowledgement.
+    """
+    cache_key = _hash_request(request)
+    cached = get_cached_result(cache_key)
+    if cached:
+        return {
+            "status": "cached",
+            "cached_at": cached["timestamp"],
+            "result": cached["result"],
+        }
+
+    # Build payload for downstream services
+    payload = {
+        "user_id": user_id,
+        "request_type": request.request_type,
+        "data": request.data,
+        "received_at": datetime.utcnow().isoformat(),
+    }
+
+    # Enqueue to the specific service queue
+    enqueue_task(request.request_type, payload)
+
+    # Store a placeholder in cache indicating it is being processed
+    cache_result(cache_key, {"status": "queued", "queue": request.request_type})
+
+    return {
+        "status": "queued",
+        "queue": request.request_type,
+        "message": "Request has been queued for processing",
+    }
+
+
+# --------------------------- Endpoint ---------------------------
+
+@app.post("/orchestrate", dependencies=[Depends(enforce_rate_limit)])
+async def orchestrate(
+    request: AnomalyRequest,
+    background_tasks: BackgroundTasks,
+    user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """
+    Entry point for orchestrating anomaly handling.
+    - Authenticates via JWT.
+    - Enforces per‑user rate limiting.
