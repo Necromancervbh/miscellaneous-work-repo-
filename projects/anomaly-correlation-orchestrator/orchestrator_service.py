@@ -1,222 +1,179 @@
 import os
-import json
-import hashlib
-from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+import time
+import asyncio
+from typing import Callable, Awaitable, Optional, Dict, Any, List
 
-import jwt
-import redis
-from cachetools import LRUCache, cached
-from fastapi import FastAPI, Depends, HTTPException, Request, BackgroundTasks, status
+import httpx
+from fastapi import FastAPI, Request, HTTPException, Depends, status
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, BaseSettings, ValidationError, Field
+from jose import JWTError, jwt
+from cachetools import LRUCache
 
-# --------------------------- Configuration ---------------------------
+# ------------------------------- Configuration -------------------------------
 
-JWT_SECRET = os.getenv("JWT_SECRET", "your-secret-key")
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-RATE_LIMIT_MAX = int(os.getenv("RATE_LIMIT_MAX", "100"))          # max requests
-RATE_LIMIT_WINDOW = int(os.getenv("RATE_LIMIT_WINDOW", "60"))    # seconds
+class Settings(BaseSettings):
+    # JWT configuration
+    jwt_secret_key: str = Field(..., env="JWT_SECRET_KEY")
+    jwt_algorithm: str = Field("HS256", env="JWT_ALGORITHM")
+    jwt_audience: Optional[str] = Field(None, env="JWT_AUDIENCE")
 
-# Redis connection (singleton)
-redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+    # Rate limiting configuration
+    rate_limit_requests: int = Field(60, env="RATE_LIMIT_REQUESTS")  # requests
+    rate_limit_period: int = Field(60, env="RATE_LIMIT_PERIOD")    # seconds
 
-# LRU cache for recent results (max 1024 entries)
-result_cache = LRUCache(maxsize=1024)
+    # Downstream services URLs
+    knowledge_graph_url: str = Field(..., env="KNOWLEDGE_GRAPH_URL")
+    root_cause_url: str = Field(..., env="ROOT_CAUSE_URL")
+    explainability_url: str = Field(..., env="EXPLAINABILITY_URL")
+    dashboard_url: str = Field(..., env="DASHBOARD_URL")
+    alert_url: str = Field(..., env="ALERT_URL")
 
-# FastAPI app
-app = FastAPI(title="Anomaly Correlation Orchestrator")
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
 
-# --------------------------- Security ---------------------------
+settings = Settings()
 
-security = HTTPBearer()
+# ------------------------------- JWT Authentication -------------------------------
 
-
-def decode_jwt(token: str) -> Dict[str, Any]:
-    """
-    Decode JWT token and return payload.
-    Raises HTTPException if token is invalid or expired.
-    """
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token has expired",
-        )
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
-        )
-
+security = HTTPBearer(auto_error=False)
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
 ) -> Dict[str, Any]:
     """
-    FastAPI dependency that extracts and validates JWT token.
-    Returns the token payload (must contain 'sub' as user identifier).
+    Validates JWT token from Authorization header.
+    Returns the decoded payload if valid.
+    Raises HTTPException(401) if invalid.
     """
-    token = credentials.credentials
-    payload = decode_jwt(token)
-    if "sub" not in payload:
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token payload missing 'sub' claim",
+            detail="Missing or invalid Authorization header",
         )
-    return payload
-
-
-# --------------------------- Rate Limiting ---------------------------
-
-def rate_limit(user_id: str) -> None:
-    """
-    Simple fixed window rate limiter using Redis.
-    Increments a counter keyed by user_id and sets an expiry equal to the window.
-    Raises HTTPException if limit exceeded.
-    """
-    key = f"rate_limit:{user_id}"
+    token = credentials.credentials
     try:
-        # Use pipeline for atomicity
-        with redis_client.pipeline() as pipe:
-            pipe.incr(key, 1)
-            pipe.expire(key, RATE_LIMIT_WINDOW)
-            current, _ = pipe.execute()
-    except redis.RedisError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Rate limit service unavailable: {exc}",
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            audience=settings.jwt_audience,
         )
-    if current > RATE_LIMIT_MAX:
+        # Basic validation: ensure token has 'sub' claim
+        if "sub" not in payload:
+            raise JWTError("Token missing 'sub' claim")
+        return payload
+    except JWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid token: {str(exc)}",
+        ) from exc
+
+# ------------------------------- Rate Limiter -------------------------------
+
+class RateLimiter:
+    """
+    Simple in‑memory sliding window rate limiter.
+    For each client identifier, keep timestamps of recent requests.
+    Allow up to `max_requests` per `period` seconds.
+    """
+
+    def __init__(self, max_requests: int, period: int):
+        self.max_requests = max_requests
+        self.period = period
+        self._clients: Dict[str, List[float]] = {}
+        self._lock = asyncio.Lock()
+
+    async def is_allowed(self, client_id: str) -> bool:
+        now = time.time()
+        async with self._lock:
+            timestamps = self._clients.get(client_id, [])
+            # Remove timestamps older than the period
+            timestamps = [ts for ts in timestamps if now - ts < self.period]
+            if len(timestamps) >= self.max_requests:
+                # Too many requests
+                self._clients[client_id] = timestamps
+                return False
+            timestamps.append(now)
+            self._clients[client_id] = timestamps
+            return True
+
+rate_limiter = RateLimiter(
+    max_requests=settings.rate_limit_requests,
+    period=settings.rate_limit_period,
+)
+
+async def rate_limit_dependency(user: Dict[str, Any] = Depends(get_current_user)):
+    client_id = str(user.get("sub"))
+    allowed = await rate_limiter.is_allowed(client_id)
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Rate limit exceeded",
         )
+    return user
 
+# ------------------------------- LRU Cache for Graph Queries -------------------------------
 
-async def enforce_rate_limit(
-    user: Dict[str, Any] = Depends(get_current_user),
-) -> None:
-    """
-    FastAPI dependency that enforces per‑user rate limiting.
-    """
-    user_id = str(user["sub"])
-    rate_limit(user_id)
+# Cache key is the full GET URL (including query string)
+GRAPH_CACHE_MAXSIZE = 1024
+graph_cache = LRUCache(maxsize=GRAPH_CACHE_MAXSIZE)
+graph_cache_lock = asyncio.Lock()
 
+async def get_cached_graph_response(url: str) -> Optional[httpx.Response]:
+    async with graph_cache_lock:
+        cached = graph_cache.get(url)
+        if cached:
+            # Return a new Response object to avoid mutation side‑effects
+            return httpx.Response(
+                status_code=cached["status_code"],
+                headers=cached["headers"],
+                content=cached["content"],
+                request=cached["request"],
+            )
+        return None
 
-# --------------------------- Request Models ---------------------------
-
-class AnomalyRequest(BaseModel):
-    """
-    Model representing a request to the orchestrator.
-    """
-    data: Dict[str, Any] = Field(..., description="Payload containing anomaly data")
-    request_type: str = Field(..., description="One of: analytics, training, alerting")
-
-    @validator("request_type")
-    def validate_request_type(cls, v: str) -> str:
-        allowed = {"analytics", "training", "alerting"}
-        if v not in allowed:
-            raise ValueError(f"request_type must be one of {allowed}")
-        return v
-
-
-# --------------------------- Caching ---------------------------
-
-def _hash_request(req: AnomalyRequest) -> str:
-    """
-    Create a deterministic hash for a request.
-    Formula: SHA256( json.dumps(sorted(data), separators=(',',':')) + request_type )
-    """
-    # Sort the data dict to ensure deterministic ordering
-    data_str = json.dumps(req.data, sort_keys=True, separators=(",", ":"))
-    raw = f"{data_str}|{req.request_type}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def cache_result(key: str, result: Any) -> None:
-    """
-    Store result in LRU cache.
-    """
-    result_cache[key] = {
-        "timestamp": datetime.utcnow().isoformat(),
-        "result": result,
-    }
-
-
-def get_cached_result(key: str) -> Optional[Dict[str, Any]]:
-    """
-    Retrieve cached result if present.
-    """
-    return result_cache.get(key)
-
-
-# --------------------------- Queueing ---------------------------
-
-def enqueue_task(service: str, payload: Dict[str, Any]) -> None:
-    """
-    Push a JSON payload onto a Redis list representing a service queue.
-    Queue name: f"queue:{service}"
-    """
-    queue_name = f"queue:{service}"
-    try:
-        redis_client.rpush(queue_name, json.dumps(payload))
-    except redis.RedisError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Failed to enqueue task for {service}: {exc}",
-        )
-
-
-def process_and_queue(request: AnomalyRequest, user_id: str) -> Dict[str, Any]:
-    """
-    Core logic:
-    1. Check cache.
-    2. If miss, enqueue request to appropriate service.
-    3. Return placeholder response with queue acknowledgement.
-    """
-    cache_key = _hash_request(request)
-    cached = get_cached_result(cache_key)
-    if cached:
-        return {
-            "status": "cached",
-            "cached_at": cached["timestamp"],
-            "result": cached["result"],
+async def set_cached_graph_response(url: str, response: httpx.Response):
+    async with graph_cache_lock:
+        # Store minimal data needed to reconstruct a Response
+        graph_cache[url] = {
+            "status_code": response.status_code,
+            "headers": dict(response.headers),
+            "content": response.content,
+            "request": response.request,
         }
 
-    # Build payload for downstream services
-    payload = {
-        "user_id": user_id,
-        "request_type": request.request_type,
-        "data": request.data,
-        "received_at": datetime.utcnow().isoformat(),
-    }
+# ------------------------------- HTTP Client -------------------------------
 
-    # Enqueue to the specific service queue
-    enqueue_task(request.request_type, payload)
+async_client = httpx.AsyncClient(timeout=30.0)
 
-    # Store a placeholder in cache indicating it is being processed
-    cache_result(cache_key, {"status": "queued", "queue": request.request_type})
+# ------------------------------- Helper Functions -------------------------------
 
-    return {
-        "status": "queued",
-        "queue": request.request_type,
-        "message": "Request has been queued for processing",
-    }
-
-
-# --------------------------- Endpoint ---------------------------
-
-@app.post("/orchestrate", dependencies=[Depends(enforce_rate_limit)])
-async def orchestrate(
-    request: AnomalyRequest,
-    background_tasks: BackgroundTasks,
-    user: Dict[str, Any] = Depends(get_current_user),
-) -> Dict[str, Any]:
+async def forward(
+    service_base_url: str,
+    path: str,
+    method: str,
+    request: Request,
+    user: Dict[str, Any],
+) -> Response:
     """
-    Entry point for orchestrating anomaly handling.
-    - Authenticates via JWT.
-    - Enforces per‑user rate limiting.
+    Forward the incoming request to the downstream service.
+    Preserves query parameters, headers (except host), and body.
+    """
+    url = httpx.URL(service_base_url).join(path)
+    # Preserve query string
+    if request.url.query:
+        url = url.copy_with(query=request.url.query)
+
+    # Build headers: forward most headers, but replace Authorization with the original JWT
+    headers = dict(request.headers)
+    # Ensure downstream sees the original token (could be needed for downstream auth)
+    headers["Authorization"] = f"Bearer {request.headers.get('authorization', '').split(' ')[1] or ''}"
+    # Remove host header to let httpx set it correctly
+    headers.pop("host", None)
+
+    # Read body (may be empty)
+    body = await request.body()
+    try
