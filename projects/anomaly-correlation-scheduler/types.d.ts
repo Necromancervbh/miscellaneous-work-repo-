@@ -1,5 +1,5 @@
 /**
- * Type Definitions for Anomaly Correlation Forecast Scheduler
+ * Type Definitions for Anomaly Correlation Scheduler
  */
 export interface ConfigOptions {
   debug?: boolean;
