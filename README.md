@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Advanced Engineering Project**](./projects/engineering-toolkit/) | `Data Science` | JavaScript | Production-grade modular engineering module. |
 | [**Anomaly Correlation Unified API**](./projects/anomaly-correlation-unifier/) | `Data Science` | Python / FastAPI | Unified endpoint aggregating scheduling, graph, and root‑cause results. |
 | [**Anomaly Correlation Knowledge Graph Service**](./projects/anomaly-correlation-knowledge-graph/) | `Data Science` | Python / FastAPI | Constructs a knowledge graph linking anomalies, root causes, and explanations for interactive queries. |
 | [**Anomaly Correlation Root-Cause Service**](./projects/anomaly-correlation-root-cause-service/) | `Data Science` | Python / FastAPI | Infers root causes of correlated anomalies using Bayesian networks. |
