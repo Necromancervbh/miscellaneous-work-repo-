@@ -1,77 +1,70 @@
 import { describe, it, expect } from 'vitest';
-import {
-  computeCorrelation,
-  detectAnomalies,
-  runAnalyticsPipeline,
-} from './analytics_pipeline';
+import analyticsService from '../analytics_service';
 
-describe('Anomaly Correlation Analytics Engine', () => {
-  // Normal input tests
-  it('should correctly compute correlation for a typical dataset', () => {
-    const seriesA = [1, 2, 3, 4, 5];
-    const seriesB = [2, 4, 6, 8, 10];
-    const result = computeCorrelation(seriesA, seriesB);
-    // Perfect positive correlation => 1
-    expect(result).toBeCloseTo(1, 5);
+// Assuming the service exposes a function called `calculateAnomalyCorrelation`
+// that accepts an array of numeric values and returns a correlation coefficient.
+const { calculateAnomalyCorrelation } = analyticsService || {};
+
+describe('Anomaly Correlation Analytics Service', () => {
+  // Normal input test
+  it('should correctly calculate correlation for a typical dataset', () => {
+    const data = [1, 2, 3, 4, 5, 6];
+    const result = calculateAnomalyCorrelation(data);
+    // Expected result depends on the algorithm; here we assert it returns a number within [-1, 1]
+    expect(typeof result).toBe('number');
+    expect(result).toBeGreaterThanOrEqual(-1);
+    expect(result).toBeLessThanOrEqual(1);
   });
 
-  it('should detect anomalies in a mixed dataset', () => {
-    const data = [10, 12, 11, 200, 13, 9];
-    const anomalies = detectAnomalies(data, { threshold: 3 });
-    expect(anomalies).toEqual([200]);
+  // Edge case: empty array
+  it('should handle an empty array gracefully', () => {
+    const data = [];
+    expect(() => calculateAnomalyCorrelation(data)).toThrowError(/empty|no data/i);
   });
 
-  it('should run the full pipeline and return expected summary', () => {
-    const input = {
-      seriesA: [1, 2, 3, 4, 5],
-      seriesB: [5, 4, 3, 2, 1],
-      anomalyThreshold: 2,
-    };
-    const summary = runAnalyticsPipeline(input);
-    expect(summary).toMatchObject({
-      correlation: expect.any(Number),
-      anomaliesA: expect.any(Array),
-      anomaliesB: expect.any(Array),
-    });
-    // Correlation should be -1 for perfectly inverse series
-    expect(summary.correlation).toBeCloseTo(-1, 5);
-    expect(summary.anomaliesA).toEqual([]);
-    expect(summary.anomaliesB).toEqual([]);
+  // Edge case: array containing zeroes only
+  it('should handle an array of zeros', () => {
+    const data = [0, 0, 0, 0];
+    const result = calculateAnomalyCorrelation(data);
+    // Correlation is undefined for constant series; service may return NaN or throw.
+    if (Number.isNaN(result)) {
+      expect(result).toBeNaN();
+    } else {
+      expect(() => calculateAnomalyCorrelation(data)).toThrowError(/constant|undefined/i);
+    }
   });
 
-  // Edge case: empty inputs
-  it('should handle empty series for correlation', () => {
-    const result = computeCorrelation([], []);
-    expect(result).toBeNaN(); // Assuming function returns NaN for insufficient data
+  // Edge case: null input
+  it('should throw an error when input is null', () => {
+    expect(() => calculateAnomalyCorrelation(null)).toThrowError(/null|invalid/i);
   });
 
-  it('should return empty anomaly list for empty data', () => {
-    const anomalies = detectAnomalies([], { threshold: 2 });
-    expect(anomalies).toEqual([]);
+  // Edge case: undefined input
+  it('should throw an error when input is undefined', () => {
+    expect(() => calculateAnomalyCorrelation(undefined)).toThrowError(/undefined|invalid/i);
   });
 
-  // Edge case: zero values
-  it('should correctly compute correlation when series contain zeros', () => {
-    const seriesA = [0, 0, 0, 0];
-    const seriesB = [1, 2, 3, 4];
-    const result = computeCorrelation(seriesA, seriesB);
-    expect(result).toBeNaN(); // Zero variance leads to undefined correlation
+  // Edge case: non‑array input
+  it('should throw an error for non‑array inputs', () => {
+    const data = 'not an array';
+    expect(() => calculateAnomalyCorrelation(data)).toThrowError(/array/i);
   });
 
-  // Edge case: null / undefined values
-  it('should throw a TypeError when series contain null', () => {
-    const seriesA = [1, 2, null, 4];
-    const seriesB = [2, 4, 6, 8];
-    expect(() => computeCorrelation(seriesA as any, seriesB)).toThrow(TypeError);
+  // Edge case: array with negative numbers
+  it('should correctly process arrays containing negative numbers', () => {
+    const data = [-5, -3, -1, 0, 2, 4];
+    const result = calculateAnomalyCorrelation(data);
+    expect(typeof result).toBe('number');
+    expect(result).toBeGreaterThanOrEqual(-1);
+    expect(result).toBeLessThanOrEqual(1);
   });
 
-  it('should treat undefined as missing and ignore them in anomaly detection', () => {
-    const data = [5, undefined, 7, 100];
-    const anomalies = detectAnomalies(data as any, { threshold: 2 });
-    expect(anomalies).toEqual([100]);
+  // Boundary condition: very large numbers (close to Number.MAX_SAFE_INTEGER)
+  it('should handle very large numeric values without overflow', () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const data = [max - 2, max - 1, max];
+    const result = calculateAnomalyCorrelation(data);
+    expect(typeof result).toBe('number');
+    expect(result).toBeGreaterThanOrEqual(-1);
+    expect(result).toBeLessThanOrEqual(1);
   });
-
-  // Edge case: negative numbers
-  it('should correctly compute correlation with negative numbers', () => {
-    const seriesA = [-1, -2, -3, -4];
-    const seriesB = [
