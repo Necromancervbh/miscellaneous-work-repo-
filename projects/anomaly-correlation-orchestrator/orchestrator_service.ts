@@ -1,27 +1,48 @@
 import express, { Request, Response, NextFunction } from 'express';
-import bodyParser from 'body-parser';
+import { createServer } from 'http';
+import { Server as WebSocketServer } from 'ws';
 import jwt, { JwtPayload } from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
-import { createClient, RedisClientType } from 'redis';
+import Redis from 'ioredis';
+import LRUCache from 'lru-cache';
+import axios from 'axios';
 import { v4 as uuidv4 } from 'uuid';
-import { promisify } from 'util';
+import bodyParser from 'body-parser';
+import helmet from 'helmet';
+import cors from 'cors';
+import { URL } from 'url';
 
 // ---------- Configuration ----------
-const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
-const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
-const RESULT_TTL_SECONDS = 60 * 60; // 1 hour
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 8080;
+const JWT_SECRET = process.env.JWT_SECRET || 'change_this_secret';
+const REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+const PYTHON_SERVICE_URL = process.env.PYTHON_SERVICE_URL || 'http://127.0.0.1:5000/detect';
+const ANALYTICS_QUEUE = 'analytics_queue';
+const ALERTS_CHANNEL = 'alerts';
+const CACHE_MAX_ITEMS = 1000;
+const CACHE_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
 
-// ---------- Redis Client ----------
-const redis: RedisClientType = createClient({ url: REDIS_URL });
-redis.on('error', (err) => console.error('Redis Client Error', err));
-await redis.connect();
+// ---------- Redis ----------
+const redis = new Redis(REDIS_URL);
+const redisSubscriber = new Redis(REDIS_URL);
+
+// ---------- LRU Cache ----------
+type CacheValue = {
+  result: any;
+  timestamp: number;
+};
+const cache = new LRUCache<string, CacheValue>({
+  max: CACHE_MAX_ITEMS,
+  ttl: CACHE_MAX_AGE_MS,
+});
 
 // ---------- Express App ----------
 const app = express();
-app.use(bodyParser.json());
+app.use(helmet());
+app.use(cors());
+app.use(bodyParser.json({ limit: '1mb' }));
 
-// ---------- Rate Limiting ----------
+// ---------- Rate Limiter ----------
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 60, // limit each IP to 60 requests per windowMs
@@ -31,163 +52,170 @@ const apiLimiter = rateLimit({
     res.status(429).json({ error: 'Too many requests, please try again later.' });
   },
 });
-app.use(apiLimiter);
+app.use('/api/', apiLimiter);
 
-// ---------- JWT Authentication ----------
+// ---------- JWT Middleware ----------
 interface AuthenticatedRequest extends Request {
   user?: string | JwtPayload;
 }
 function authenticateJWT(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authorization header missing or malformed.' });
+  if (!authHeader) {
+    return res.status(401).json({ error: 'Authorization header missing' });
   }
   const token = authHeader.split(' ')[1];
+  if (!token) {
+    return res.status(401).json({ error: 'Bearer token missing' });
+  }
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
     req.user = decoded;
     next();
   } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired token.' });
+    return res.status(403).json({ error: 'Invalid or expired token' });
   }
 }
 
-// ---------- Types ----------
-type TaskType = 'ensemble' | 'analytics' | 'forecasting';
-
-interface TaskPayload {
-  data: any; // flexible payload; validation occurs per endpoint
+// ---------- Input Validation ----------
+function validateAnalyticsPayload(payload: any): payload is { data: number[] } {
+  if (typeof payload !== 'object' || payload === null) return false;
+  if (!Array.isArray(payload.data)) return false;
+  return payload.data.every((v) => typeof v === 'number');
 }
 
-interface TaskRecord {
-  id: string;
-  type: TaskType;
-  status: 'pending' | 'completed' | 'failed';
-  createdAt: number; // epoch ms
-  result?: any;
-  error?: string;
-}
-
-// ---------- Helper Functions ----------
-function validatePayload(payload: any): boolean {
-  // Basic validation: must be an object with a non‑empty 'data' field
-  return typeof payload === 'object' && payload !== null && payload.hasOwnProperty('data');
-}
-
-/**
- * Simulate async processing.
- * For production, replace with actual computation or a job queue like BullMQ.
- * The result is stored in Redis under key `result:${taskId}`.
- *
- * Formula (example):
- *   result = Σ_i data_i * weight_i   // placeholder linear combination
- */
-async function processTask(task: TaskRecord): Promise<void> {
-  try {
-    // Simulate variable processing time (1‑5 seconds)
-    const delayMs = 1000 + Math.random() * 4000;
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-
-    // Placeholder computation: if data is an array of numbers, sum them
-    let result: any;
-    if (Array.isArray(task.payload?.data)) {
-      result = (task.payload.data as number[]).reduce((a, b) => a + b, 0);
-    } else {
-      result = { message: 'Processed', original: task.payload?.data };
-    }
-
-    const completedTask: TaskRecord = {
-      ...task,
-      status: 'completed',
-      result,
-    };
-    await redis.set(`task:${task.id}`, JSON.stringify(completedTask));
-    await redis.set(`result:${task.id}`, JSON.stringify(result), {
-      EX: RESULT_TTL_SECONDS,
-    });
-  } catch (err: any) {
-    const failedTask: TaskRecord = {
-      ...task,
-      status: 'failed',
-      error: err.message ?? 'Unknown error',
-    };
-    await redis.set(`task:${task.id}`, JSON.stringify(failedTask));
+// ---------- REST Endpoints ----------
+app.post('/api/analytics', authenticateJWT, async (req: AuthenticatedRequest, res: Response) => {
+  const payload = req.body;
+  if (!validateAnalyticsPayload(payload)) {
+    return res.status(400).json({ error: 'Invalid payload. Expected { data: number[] }' });
   }
-}
 
-/**
- * Schedule a new task.
- * Stores a pending task record in Redis and triggers async processing.
- */
-async function scheduleTask(type: TaskType, payload: TaskPayload): Promise<string> {
-  const taskId = uuidv4();
-  const taskRecord: TaskRecord = {
-    id: taskId,
-    type,
-    status: 'pending',
-    createdAt: Date.now(),
-    payload,
+  const jobId = uuidv4();
+  const job = {
+    id: jobId,
+    data: payload.data,
+    submittedAt: Date.now(),
+    user: req.user,
   };
-  await redis.set(`task:${taskId}`, JSON.stringify(taskRecord));
-  // Fire‑and‑forget processing
-  processTask(taskRecord).catch((e) => console.error('Task processing error:', e));
-  return taskId;
+
+  try {
+    // Enqueue job in Redis list
+    await redis.rpush(ANALYTICS_QUEUE, JSON.stringify(job));
+    res.status(202).json({ jobId });
+  } catch (err) {
+    console.error('Failed to enqueue job:', err);
+    res.status(500).json({ error: 'Failed to enqueue job' });
+  }
+});
+
+app.get('/api/result/:jobId', authenticateJWT, async (req: AuthenticatedRequest, res: Response) => {
+  const { jobId } = req.params;
+  if (!jobId) {
+    return res.status(400).json({ error: 'Missing jobId parameter' });
+  }
+
+  const cached = cache.get(jobId);
+  if (cached) {
+    return res.status(200).json({ jobId, result: cached.result, cachedAt: cached.timestamp });
+  }
+
+  // Not ready yet
+  return res.status(202).json({ jobId, status: 'Processing' });
+});
+
+// ---------- WebSocket Server ----------
+const httpServer = createServer(app);
+const wss = new WebSocketServer({ server: httpServer, path: '/ws/alerts' });
+
+wss.on('connection', (ws, req) => {
+  // Simple auth via query param token (for demo purposes)
+  const url = new URL(req.url ?? '', `http://${req.headers.host}`);
+  const token = url.searchParams.get('token');
+  if (!token) {
+    ws.close(1008, 'Missing token');
+    return;
+  }
+  try {
+    jwt.verify(token, JWT_SECRET);
+  } catch {
+    ws.close(1008, 'Invalid token');
+    return;
+  }
+
+  ws.send(JSON.stringify({ message: 'Connected to alerts stream' }));
+});
+
+redisSubscriber.subscribe(ALERTS_CHANNEL, (err, count) => {
+  if (err) {
+    console.error('Failed to subscribe to alerts channel:', err);
+    return;
+  }
+  console.log(`Subscribed to ${ALERTS_CHANNEL} (${count} channels)`);
+});
+
+redisSubscriber.on('message', (channel, message) => {
+  if (channel !== ALERTS_CHANNEL) return;
+  let alert;
+  try {
+    alert = JSON.parse(message);
+  } catch {
+    console.warn('Received malformed alert message');
+    return;
+  }
+  const payload = JSON.stringify({ type: 'alert', data: alert });
+  wss.clients.forEach((client) => {
+    if (client.readyState === client.OPEN) {
+      client.send(payload);
+    }
+  });
+});
+
+// ---------- Background Worker ----------
+async function processQueue() {
+  while (true) {
+    try {
+      // BRPOP blocks until an element is available (timeout 5 seconds)
+      const result = await redis.brpop(ANALYTICS_QUEUE, 5);
+      if (!result) continue; // timeout, loop again
+
+      const [, jobStr] = result;
+      const job = JSON.parse(jobStr);
+      const { id, data } = job;
+
+      // Call Python micro‑service
+      const response = await axios.post(
+        PYTHON_SERVICE_URL,
+        { data },
+        { timeout: 10_000 }
+      );
+
+      const detectionResult = response.data;
+
+      // Cache the result
+      cache.set(id, { result: detectionResult, timestamp: Date.now() });
+
+      // Publish alert if anomaly detected
+      if (detectionResult.anomaly) {
+        const alert = {
+          jobId: id,
+          timestamp: Date.now(),
+          details: detectionResult,
+        };
+        await redis.publish(ALERTS_CHANNEL, JSON.stringify(alert));
+      }
+    } catch (err) {
+      console.error('Error processing analytics job:', err);
+      // Optional: implement retry/backoff logic here
+    }
+  }
 }
 
-// ---------- Routes ----------
-app.post('/tasks/:type', authenticateJWT, async (req: AuthenticatedRequest, res: Response) => {
-  const { type } = req.params;
-  if (!['ensemble', 'analytics', 'forecasting'].includes(type)) {
-    return res.status(400).json({ error: 'Invalid task type.' });
-  }
-  const payload = req.body as TaskPayload;
-  if (!validatePayload(payload)) {
-    return res.status(400).json({ error: 'Invalid payload. Must contain a non‑empty "data" field.' });
-  }
-  try {
-    const taskId = await scheduleTask(type as TaskType, payload);
-    res.status(202).json({ taskId, status: 'pending' });
-  } catch (err: any) {
-    console.error('Scheduling error:', err);
-    res.status(500).json({ error: 'Failed to schedule task.' });
-  }
-});
-
-app.get('/results/:taskId', authenticateJWT, async (req: AuthenticatedRequest, res: Response) => {
-  const { taskId } = req.params;
-  if (!taskId) {
-    return res.status(400).json({ error: 'Task ID is required.' });
-  }
-  try {
-    const result = await redis.get(`result:${taskId}`);
-    if (result) {
-      return res.json({ taskId, status: 'completed', result: JSON.parse(result) });
-    }
-    const taskRaw = await redis.get(`task:${taskId}`);
-    if (!taskRaw) {
-      return res.status(404).json({ error: 'Task not found.' });
-    }
-    const task: TaskRecord = JSON.parse(taskRaw);
-    if (task.status === 'failed') {
-      return res.status(500).json({ taskId, status: 'failed', error: task.error });
-    }
-    return res.json({ taskId, status: task.status });
-  } catch (err: any) {
-    console.error('Result retrieval error:', err);
-    res.status(500).json({ error: 'Failed to retrieve result.' });
-  }
-});
-
-// ---------- Health Check ----------
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: Date.now() });
-});
+// Start background worker (non‑blocking)
+processQueue().catch((e) => console.error('Worker crashed:', e));
 
 // ---------- Server Startup ----------
-if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`Orchestrator service listening on port ${PORT}`);
-  });
-}
+httpServer.listen(PORT, () => {
+  console.log(`Orchestrator service listening on port ${PORT}`);
+});
 
-// Export
+export { app, httpServer, wss, redis, redisSubscriber, cache, processQueue };
