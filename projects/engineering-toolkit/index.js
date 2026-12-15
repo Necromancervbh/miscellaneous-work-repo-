@@ -1,189 +1,196 @@
+// index.js
 'use strict';
 
 /**
- * Unit conversion utilities.
- * Supports length (m, cm, mm, in, ft), force (N, kN, lbf), stress (Pa, kPa, MPa, GPa, psi).
+ * Beam class for simple structural analysis of a simply supported beam.
+ * Supports uniform distributed loads and single point loads.
  */
-const UnitConverter = (() => {
-  const lengthFactors = {
-    m: 1,
-    cm: 0.01,
-    mm: 0.001,
-    in: 0.0254,
-    ft: 0.3048,
-  };
+class Beam {
+    /**
+     * Create a new Beam instance.
+     * @param {number} length - Length of the beam (L) in meters, must be > 0.
+     * @param {number} modulusOfElasticity - Modulus of Elasticity (E) in Pascals, must be > 0.
+     * @param {number} momentOfInertia - Second moment of area (I) in m^4, must be > 0.
+     */
+    constructor(length, modulusOfElasticity, momentOfInertia) {
+        this._validatePositiveNumber(length, 'length');
+        this._validatePositiveNumber(modulusOfElasticity, 'modulusOfElasticity');
+        this._validatePositiveNumber(momentOfInertia, 'momentOfInertia');
 
-  const forceFactors = {
-    N: 1,
-    kN: 1000,
-    lbf: 4.4482216152605,
-  };
-
-  const stressFactors = {
-    Pa: 1,
-    kPa: 1e3,
-    MPa: 1e6,
-    GPa: 1e9,
-    psi: 6894.757293168361,
-  };
-
-  function validateUnit(value, unit, map, type) {
-    if (typeof value !== 'number' || isNaN(value) || !isFinite(value)) {
-      throw new TypeError(`${type} value must be a finite number.`);
+        this.L = length;
+        this.E = modulusOfElasticity;
+        this.I = momentOfInertia;
     }
-    if (!map.hasOwnProperty(unit)) {
-      throw new Error(`Unsupported ${type} unit: ${unit}`);
+
+    /**
+     * Validate that a value is a finite positive number.
+     * @private
+     */
+    _validatePositiveNumber(value, name) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+            throw new Error(`Invalid ${name}: must be a positive finite number.`);
+        }
     }
-  }
 
-  function convertLength(value, fromUnit, toUnit) {
-    validateUnit(value, fromUnit, lengthFactors, 'Length');
-    validateUnit(value, toUnit, lengthFactors, 'Length');
-    const meters = value * lengthFactors[fromUnit];
-    return meters / lengthFactors[toUnit];
-  }
+    /**
+     * Compute results for a uniform distributed load.
+     * @param {number} w - Load intensity (N/m), must be >= 0.
+     * @returns {{maxBendingMoment:number, maxDeflection:number}} Results.
+     *
+     * Formulas:
+     *   M_max = w * L^2 / 8
+     *   δ_max = (5 * w * L^4) / (384 * E * I)
+     */
+    uniformLoad(w) {
+        this._validateNonNegativeNumber(w, 'uniform load intensity w');
 
-  function convertForce(value, fromUnit, toUnit) {
-    validateUnit(value, fromUnit, forceFactors, 'Force');
-    validateUnit(value, toUnit, forceFactors, 'Force');
-    const newtons = value * forceFactors[fromUnit];
-    return newtons / forceFactors[toUnit];
-  }
+        const L = this.L;
+        const E = this.E;
+        const I = this.I;
 
-  function convertStress(value, fromUnit, toUnit) {
-    validateUnit(value, fromUnit, stressFactors, 'Stress');
-    validateUnit(value, toUnit, stressFactors, 'Stress');
-    const pascals = value * stressFactors[fromUnit];
-    return pascals / stressFactors[toUnit];
-  }
+        const maxBendingMoment = (w * L * L) / 8;
+        const maxDeflection = (5 * w * Math.pow(L, 4)) / (384 * E * I);
 
-  return {
-    convertLength,
-    convertForce,
-    convertStress,
-  };
-})();
-
-/**
- * Material class representing engineering material properties.
- */
-class Material {
-  /**
-   * @param {Object} options
-   * @param {number} options.density - Density in kg/m³.
-   * @param {number} options.youngModulus - Young's modulus in Pa.
-   * @param {number} options.poissonRatio - Poisson's ratio (dimensionless).
-   */
-  constructor({ density, youngModulus, poissonRatio }) {
-    if (typeof density !== 'number' || density <= 0) {
-      throw new TypeError('Density must be a positive number (kg/m³).');
+        return {
+            type: 'uniform',
+            w,
+            maxBendingMoment,
+            maxDeflection
+        };
     }
-    if (typeof youngModulus !== 'number' || youngModulus <= 0) {
-      throw new TypeError('Young\'s modulus must be a positive number (Pa).');
-    }
-    if (typeof poissonRatio !== 'number' || poissonRatio < 0 || poissonRatio >= 0.5) {
-      throw new TypeError('Poisson\'s ratio must be between 0 (inclusive) and 0.5 (exclusive).');
-    }
-    this.density = density;
-    this.youngModulus = youngModulus;
-    this.poissonRatio = poissonRatio;
-  }
 
-  /**
-   * Returns a shallow copy of the material properties.
-   */
-  getProperties() {
-    return {
-      density: this.density,
-      youngModulus: this.youngModulus,
-      poissonRatio: this.poissonRatio,
-    };
-  }
+    /**
+     * Compute results for a single point load.
+     * @param {number} P - Load magnitude (N), must be >= 0.
+     * @param {number} a - Distance from left support to load (m), 0 < a < L.
+     * @returns {{maxBendingMoment:number, maxDeflection:number}} Results.
+     *
+     * Formulas:
+     *   b = L - a
+     *   M_max = P * a * b / L
+     *   δ_max at load point = (P * a * b * b) / (3 * E * I * L)
+     */
+    pointLoad(P, a) {
+        this._validateNonNegativeNumber(P, 'point load magnitude P');
+        this._validatePositiveNumber(a, 'distance a');
+        if (a >= this.L) {
+            throw new Error(`Invalid distance a: must be less than beam length (${this.L}).`);
+        }
+
+        const L = this.L;
+        const E = this.E;
+        const I = this.I;
+        const b = L - a;
+
+        const maxBendingMoment = (P * a * b) / L;
+        const maxDeflection = (P * a * Math.pow(b, 2)) / (3 * E * I * L);
+
+        return {
+            type: 'point',
+            P,
+            a,
+            maxBendingMoment,
+            maxDeflection
+        };
+    }
+
+    /**
+     * Validate that a number is non‑negative (>= 0).
+     * @private
+     */
+    _validateNonNegativeNumber(value, name) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+            throw new Error(`Invalid ${name}: must be a non‑negative finite number.`);
+        }
+    }
+
+    /**
+     * Factory method to create a Beam from a plain object.
+     * @param {{length:number, E:number, I:number}} obj
+     * @returns {Beam}
+     */
+    static fromObject(obj) {
+        if (typeof obj !== 'object' || obj === null) {
+            throw new Error('Input must be an object with length, E, and I properties.');
+        }
+        const { length, E, I } = obj;
+        return new Beam(length, E, I);
+    }
 }
 
 /**
- * Beam class for simple structural analysis.
- * Supports simply supported beams with uniform distributed load.
+ * Process a JSON description of a beam and its loads.
+ * @param {object} data - Parsed JSON input.
+ * @returns {object} Result object ready for JSON.stringify.
  */
-class Beam {
-  /**
-   * @param {Object} options
-   * @param {number|string} options.length - Length of the beam (numeric value).
-   * @param {string} options.lengthUnit - Unit of length (e.g., 'm', 'cm', 'in').
-   * @param {Material} options.material - Material instance.
-   * @param {number|string} options.width - Width of rectangular cross-section.
-   * @param {string} options.widthUnit - Unit of width.
-   * @param {number|string} options.height - Height of rectangular cross-section.
-   * @param {string} options.heightUnit - Unit of height.
-   * @param {number|string} options.uniformLoad - Distributed load magnitude.
-   * @param {string} options.loadUnit - Unit of load per length (e.g., 'N/m', 'kN/m', 'lbf/ft').
-   */
-  constructor({
-    length,
-    lengthUnit = 'm',
-    material,
-    width,
-    widthUnit = 'm',
-    height,
-    heightUnit = 'm',
-    uniformLoad,
-    loadUnit = 'N/m',
-  }) {
-    if (!(material instanceof Material)) {
-      throw new TypeError('material must be an instance of Material.');
-    }
-    this.material = material;
-
-    // Convert geometric dimensions to meters.
-    this.length = UnitConverter.convertLength(Number(length), lengthUnit, 'm');
-    this.width = UnitConverter.convertLength(Number(width), widthUnit, 'm');
-    this.height = UnitConverter.convertLength(Number(height), heightUnit, 'm');
-
-    if (this.length <= 0 || this.width <= 0 || this.height <= 0) {
-      throw new Error('Beam dimensions must be positive after conversion.');
+function processBeamData(data) {
+    if (!data || typeof data !== 'object') {
+        throw new Error('Input data must be a JSON object.');
     }
 
-    // Parse load unit (e.g., 'N/m', 'kN/m', 'lbf/ft')
-    const loadParts = loadUnit.split('/');
-    if (loadParts.length !== 2) {
-      throw new Error(`Invalid load unit format: ${loadUnit}`);
+    const beam = Beam.fromObject({
+        length: data.length,
+        E: data.E,
+        I: data.I
+    });
+
+    if (!Array.isArray(data.loads)) {
+        throw new Error('`loads` must be an array.');
     }
-    const [forceUnit, lengthUnitLoad] = loadParts;
-    const loadValue = Number(uniformLoad);
-    if (isNaN(loadValue) || loadValue < 0) {
-      throw new TypeError('Uniform load must be a non‑negative number.');
-    }
-    const loadInNPerM = UnitConverter.convertForce(loadValue, forceUnit, 'N') /
-      UnitConverter.convertLength(1, lengthUnitLoad, 'm');
-    this.uniformLoad = loadInNPerM; // N/m
-  }
 
-  /**
-   * Calculates the second moment of area (I) for a rectangular cross-section.
-   * I = (b * h³) / 12
-   * @returns {number} Moment of inertia in m⁴.
-   */
-  getMomentOfInertia() {
-    const b = this.width;
-    const h = this.height;
-    return (b * Math.pow(h, 3)) / 12;
-  }
+    const results = data.loads.map((load, idx) => {
+        if (!load || typeof load !== 'object' || typeof load.type !== 'string') {
+            throw new Error(`Load at index ${idx} is invalid or missing a type.`);
+        }
+        switch (load.type) {
+            case 'uniform':
+                return beam.uniformLoad(load.w);
+            case 'point':
+                return beam.pointLoad(load.P, load.a);
+            default:
+                throw new Error(`Unsupported load type "${load.type}" at index ${idx}.`);
+        }
+    });
 
-  /**
-   * Calculates maximum deflection for a simply supported beam under uniform load.
-   * δ_max = (5 w L⁴) / (384 E I)
-   * @returns {number} Deflection in meters.
-   */
-  getMaximumDeflection() {
-    const w = this.uniformLoad; // N/m
-    const L = this.length; // m
-    const E = this.material.youngModulus; // Pa
-    const I = this.getMomentOfInertia(); // m⁴
-    const delta = (5 * w * Math.pow(L, 4)) / (384 * E * I);
-    return delta;
-  }
+    return {
+        beam: {
+            length: beam.L,
+            modulusOfElasticity: beam.E,
+            momentOfInertia: beam.I
+        },
+        results
+    };
+}
 
-  /**
-   * Calculates maximum bending stress for a simply supported beam under uniform load.
-   * σ_max = (M_max * c) / I, where M_max = w L² / 8, c = h/2
-   * @returns {number} Stress in
+/**
+ * Entry point when the script is executed directly.
+ */
+async function main() {
+    try {
+        let input = '';
+        if (process.argv.length > 2) {
+            // First argument after script name is a file path.
+            const fs = require('fs');
+            const path = require('path');
+            const filePath = path.resolve(process.argv[2]);
+            input = fs.readFileSync(filePath, 'utf8');
+        } else {
+            // Read from stdin.
+            input = await new Promise((resolve, reject) => {
+                let data = '';
+                process.stdin.setEncoding('utf8');
+                process.stdin.on('data', chunk => data += chunk);
+                process.stdin.on('end', () => resolve(data));
+                process.stdin.on('error', err => reject(err));
+            });
+        }
+
+        if (!input.trim()) {
+            throw new Error('No input provided.');
+        }
+
+        const jsonData = JSON.parse(input);
+        const output = processBeamData(jsonData);
+        process.stdout.write(JSON.stringify(output, null, 2));
+    } catch (err) {
+        console.error
