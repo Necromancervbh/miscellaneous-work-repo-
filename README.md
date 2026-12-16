@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Unified Anomaly Dashboard**](./projects/unified-anomaly-dashboard/) | `Data Science` | TypeScript / React / Node | Real‑time dashboard visualizing and clustering anomalies across streams. |
 | [**Real‑Time Anomaly Detection Service**](./projects/real-time-anomaly-service/) | `Data Science` | TypeScript / Node.js | Streaming anomaly detection with Kalman filter and clustering. |
 | [**Advanced Engineering Project**](./projects/engineering-toolkit/) | `Data Science` | JavaScript | Production-grade modular engineering module. |
 | [**Anomaly Correlation Unified API**](./projects/anomaly-correlation-unifier/) | `Data Science` | Python / FastAPI | Unified endpoint aggregating scheduling, graph, and root‑cause results. |
