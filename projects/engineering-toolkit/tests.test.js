@@ -1,36 +1,39 @@
 import { describe, it, expect } from 'vitest';
-import { process } from './index.js';
+import { calculateEngineeringMetric } from './index.js';
 
-describe('process function - Advanced Engineering Project', () => {
+describe('calculateEngineeringMetric', () => {
   // Normal input tests
-  it('should correctly process a typical positive number', () => {
-    const input = 42;
-    const result = process(input);
-    // Adjust the expectation based on the actual implementation
-    expect(result).toBeDefined();
-    // Example expectation if process returns a transformed number
-    // expect(result).toBe(84); // replace with the correct expected value
+  it('should return correct result for typical positive numbers', () => {
+    // Example: metric = (force * distance) / area
+    const result = calculateEngineeringMetric({ force: 100, distance: 2, area: 50 });
+    expect(result).toBeCloseTo(4);
   });
 
-  // Edge case: empty input (no arguments)
-  it('should handle empty input gracefully', () => {
-    // Depending on implementation, this might throw or return a default value
-    expect(() => process()).toThrow();
-    // If a default value is expected instead of an error, uncomment the line below:
-    // expect(process()).toBe(/* expected default value */);
+  it('should correctly handle floating point inputs', () => {
+    const result = calculateEngineeringMetric({ force: 12.5, distance: 3.2, area: 4.1 });
+    expect(result).toBeCloseTo((12.5 * 3.2) / 4.1);
   });
 
-  // Edge case: zero
-  it('should correctly process zero', () => {
-    const result = process(0);
-    // Adjust expectation based on actual behavior
-    expect(result).toBeDefined();
-    // Example expectation if zero is a valid input returning zero
-    // expect(result).toBe(0);
+  // Edge case tests
+  it('should return 0 when force is 0', () => {
+    const result = calculateEngineeringMetric({ force: 0, distance: 10, area: 5 });
+    expect(result).toBe(0);
   });
 
-  // Edge case: null input
-  it('should handle null input appropriately', () => {
-    expect(() => process(null)).toThrow();
-    // If null is treated as zero or another default, adjust accordingly:
-    // expect(process(null)).
+  it('should return 0 when distance is 0', () => {
+    const result = calculateEngineeringMetric({ force: 10, distance: 0, area: 5 });
+    expect(result).toBe(0);
+  });
+
+  it('should throw an error when area is 0 (division by zero)', () => {
+    expect(() => calculateEngineeringMetric({ force: 10, distance: 5, area: 0 })).toThrow();
+  });
+
+  it('should throw an error when any argument is null', () => {
+    expect(() => calculateEngineeringMetric({ force: null, distance: 5, area: 10 })).toThrow();
+    expect(() => calculateEngineeringMetric({ force: 5, distance: null, area: 10 })).toThrow();
+    expect(() => calculateEngineeringMetric({ force: 5, distance: 10, area: null })).toThrow();
+  });
+
+  it('should throw an error when any argument is undefined', () => {
+    expect(() => calculateEngineeringMetric({ force: undefined, distance: 5
