@@ -1,196 +1,188 @@
-// index.js
-'use strict';
-
-/**
- * Beam class for simple structural analysis of a simply supported beam.
- * Supports uniform distributed loads and single point loads.
- */
-class Beam {
+class Matrix {
     /**
-     * Create a new Beam instance.
-     * @param {number} length - Length of the beam (L) in meters, must be > 0.
-     * @param {number} modulusOfElasticity - Modulus of Elasticity (E) in Pascals, must be > 0.
-     * @param {number} momentOfInertia - Second moment of area (I) in m^4, must be > 0.
+     * Create a Matrix from a 2D array.
+     * @param {number[][]} data - 2D array of numbers.
      */
-    constructor(length, modulusOfElasticity, momentOfInertia) {
-        this._validatePositiveNumber(length, 'length');
-        this._validatePositiveNumber(modulusOfElasticity, 'modulusOfElasticity');
-        this._validatePositiveNumber(momentOfInertia, 'momentOfInertia');
-
-        this.L = length;
-        this.E = modulusOfElasticity;
-        this.I = momentOfInertia;
-    }
-
-    /**
-     * Validate that a value is a finite positive number.
-     * @private
-     */
-    _validatePositiveNumber(value, name) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-            throw new Error(`Invalid ${name}: must be a positive finite number.`);
+    constructor(data) {
+        if (!Array.isArray(data) || data.length === 0) {
+            throw new Error('Matrix data must be a non-empty 2D array.');
         }
+        const rowLength = data[0].length;
+        if (rowLength === 0) {
+            throw new Error('Matrix rows must have at least one element.');
+        }
+        for (let i = 0; i < data.length; i++) {
+            if (!Array.isArray(data[i]) || data[i].length !== rowLength) {
+                throw new Error('All rows in the matrix must be arrays of equal length.');
+            }
+            for (let j = 0; j < data[i].length; j++) {
+                if (typeof data[i][j] !== 'number' || !Number.isFinite(data[i][j])) {
+                    throw new Error('Matrix elements must be finite numbers.');
+                }
+            }
+        }
+        this._data = data.map(row => row.slice()); // deep copy
+        this._rows = data.length;
+        this._cols = rowLength;
     }
 
-    /**
-     * Compute results for a uniform distributed load.
-     * @param {number} w - Load intensity (N/m), must be >= 0.
-     * @returns {{maxBendingMoment:number, maxDeflection:number}} Results.
-     *
-     * Formulas:
-     *   M_max = w * L^2 / 8
-     *   δ_max = (5 * w * L^4) / (384 * E * I)
-     */
-    uniformLoad(w) {
-        this._validateNonNegativeNumber(w, 'uniform load intensity w');
+    static fromArray(arr) {
+        return new Matrix(arr);
+    }
 
-        const L = this.L;
-        const E = this.E;
-        const I = this.I;
+    get rows() {
+        return this._rows;
+    }
 
-        const maxBendingMoment = (w * L * L) / 8;
-        const maxDeflection = (5 * w * Math.pow(L, 4)) / (384 * E * I);
-
-        return {
-            type: 'uniform',
-            w,
-            maxBendingMoment,
-            maxDeflection
-        };
+    get cols() {
+        return this._cols;
     }
 
     /**
-     * Compute results for a single point load.
-     * @param {number} P - Load magnitude (N), must be >= 0.
-     * @param {number} a - Distance from left support to load (m), 0 < a < L.
-     * @returns {{maxBendingMoment:number, maxDeflection:number}} Results.
-     *
-     * Formulas:
-     *   b = L - a
-     *   M_max = P * a * b / L
-     *   δ_max at load point = (P * a * b * b) / (3 * E * I * L)
+     * Return a deep copy of the underlying data.
+     * @returns {number[][]}
      */
-    pointLoad(P, a) {
-        this._validateNonNegativeNumber(P, 'point load magnitude P');
-        this._validatePositiveNumber(a, 'distance a');
-        if (a >= this.L) {
-            throw new Error(`Invalid distance a: must be less than beam length (${this.L}).`);
-        }
-
-        const L = this.L;
-        const E = this.E;
-        const I = this.I;
-        const b = L - a;
-
-        const maxBendingMoment = (P * a * b) / L;
-        const maxDeflection = (P * a * Math.pow(b, 2)) / (3 * E * I * L);
-
-        return {
-            type: 'point',
-            P,
-            a,
-            maxBendingMoment,
-            maxDeflection
-        };
+    toArray() {
+        return this._data.map(row => row.slice());
     }
 
     /**
-     * Validate that a number is non‑negative (>= 0).
-     * @private
+     * Add another matrix.
+     * @param {Matrix} other
+     * @returns {Matrix}
      */
-    _validateNonNegativeNumber(value, name) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-            throw new Error(`Invalid ${name}: must be a non‑negative finite number.`);
+    add(other) {
+        if (!(other instanceof Matrix)) {
+            throw new Error('Argument must be a Matrix.');
         }
+        if (this.rows !== other.rows || this.cols !== other.cols) {
+            throw new Error('Matrices dimensions must match for addition.');
+        }
+        const result = [];
+        for (let i = 0; i < this.rows; i++) {
+            const row = [];
+            for (let j = 0; j < this.cols; j++) {
+                row.push(this._data[i][j] + other._data[i][j]);
+            }
+            result.push(row);
+        }
+        return new Matrix(result);
     }
 
     /**
-     * Factory method to create a Beam from a plain object.
-     * @param {{length:number, E:number, I:number}} obj
-     * @returns {Beam}
+     * Multiply by another matrix.
+     * @param {Matrix} other
+     * @returns {Matrix}
      */
-    static fromObject(obj) {
-        if (typeof obj !== 'object' || obj === null) {
-            throw new Error('Input must be an object with length, E, and I properties.');
+    multiply(other) {
+        if (!(other instanceof Matrix)) {
+            throw new Error('Argument must be a Matrix.');
         }
-        const { length, E, I } = obj;
-        return new Beam(length, E, I);
-    }
-}
-
-/**
- * Process a JSON description of a beam and its loads.
- * @param {object} data - Parsed JSON input.
- * @returns {object} Result object ready for JSON.stringify.
- */
-function processBeamData(data) {
-    if (!data || typeof data !== 'object') {
-        throw new Error('Input data must be a JSON object.');
-    }
-
-    const beam = Beam.fromObject({
-        length: data.length,
-        E: data.E,
-        I: data.I
-    });
-
-    if (!Array.isArray(data.loads)) {
-        throw new Error('`loads` must be an array.');
+        if (this.cols !== other.rows) {
+            throw new Error('Number of columns of A must equal number of rows of B.');
+        }
+        const result = Array.from({ length: this.rows }, () => Array(other.cols).fill(0));
+        for (let i = 0; i < this.rows; i++) {
+            for (let k = 0; k < this.cols; k++) {
+                const aik = this._data[i][k];
+                for (let j = 0; j < other.cols; j++) {
+                    result[i][j] += aik * other._data[k][j];
+                }
+            }
+        }
+        return new Matrix(result);
     }
 
-    const results = data.loads.map((load, idx) => {
-        if (!load || typeof load !== 'object' || typeof load.type !== 'string') {
-            throw new Error(`Load at index ${idx} is invalid or missing a type.`);
+    /**
+     * Transpose the matrix.
+     * @returns {Matrix}
+     */
+    transpose() {
+        const result = Array.from({ length: this.cols }, () => Array(this.rows).fill(0));
+        for (let i = 0; i < this.rows; i++) {
+            for (let j = 0; j < this.cols; j++) {
+                result[j][i] = this._data[i][j];
+            }
         }
-        switch (load.type) {
-            case 'uniform':
-                return beam.uniformLoad(load.w);
-            case 'point':
-                return beam.pointLoad(load.P, load.a);
-            default:
-                throw new Error(`Unsupported load type "${load.type}" at index ${idx}.`);
+        return new Matrix(result);
+    }
+
+    /**
+     * Compute the determinant using LU decomposition (Doolittle algorithm).
+     * Works for square matrices.
+     * @returns {number}
+     */
+    determinant() {
+        if (this.rows !== this.cols) {
+            throw new Error('Determinant is defined only for square matrices.');
         }
-    });
+        const n = this.rows;
+        const L = Array.from({ length: n }, () => Array(n).fill(0));
+        const U = Array.from({ length: n }, () => Array(n).fill(0));
+        const A = this.toArray();
 
-    return {
-        beam: {
-            length: beam.L,
-            modulusOfElasticity: beam.E,
-            momentOfInertia: beam.I
-        },
-        results
-    };
-}
+        for (let i = 0; i < n; i++) {
+            // Upper Triangular
+            for (let k = i; k < n; k++) {
+                let sum = 0;
+                for (let j = 0; j < i; j++) {
+                    sum += L[i][j] * U[j][k];
+                }
+                U[i][k] = A[i][k] - sum;
+            }
 
-/**
- * Entry point when the script is executed directly.
- */
-async function main() {
-    try {
-        let input = '';
-        if (process.argv.length > 2) {
-            // First argument after script name is a file path.
-            const fs = require('fs');
-            const path = require('path');
-            const filePath = path.resolve(process.argv[2]);
-            input = fs.readFileSync(filePath, 'utf8');
-        } else {
-            // Read from stdin.
-            input = await new Promise((resolve, reject) => {
-                let data = '';
-                process.stdin.setEncoding('utf8');
-                process.stdin.on('data', chunk => data += chunk);
-                process.stdin.on('end', () => resolve(data));
-                process.stdin.on('error', err => reject(err));
-            });
+            // Lower Triangular
+            for (let k = i; k < n; k++) {
+                if (i === k) {
+                    L[i][i] = 1; // Diagonal as 1
+                } else {
+                    let sum = 0;
+                    for (let j = 0; j < i; j++) {
+                        sum += L[k][j] * U[j][i];
+                    }
+                    L[k][i] = (A[k][i] - sum) / U[i][i];
+                }
+            }
         }
 
-        if (!input.trim()) {
-            throw new Error('No input provided.');
+        // Determinant is product of diagonal of U
+        let det = 1;
+        for (let i = 0; i < n; i++) {
+            det *= U[i][i];
+        }
+        return det;
+    }
+
+    /**
+     * Compute the inverse using Gauss-Jordan elimination.
+     * @returns {Matrix}
+     */
+    inverse() {
+        if (this.rows !== this.cols) {
+            throw new Error('Inverse is defined only for square matrices.');
+        }
+        const n = this.rows;
+        const A = this.toArray();
+        const I = Matrix.identity(n)._data;
+
+        // Augment A with identity matrix
+        for (let i = 0; i < n; i++) {
+            A[i] = A[i].concat(I[i]);
         }
 
-        const jsonData = JSON.parse(input);
-        const output = processBeamData(jsonData);
-        process.stdout.write(JSON.stringify(output, null, 2));
-    } catch (err) {
-        console.error
+        // Perform Gauss-Jordan
+        for (let i = 0; i < n; i++) {
+            // Find pivot
+            let maxRow = i;
+            for (let k = i + 1; k < n; k++) {
+                if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) {
+                    maxRow = k;
+                }
+            }
+            if (Math.abs(A[maxRow][i]) < 1e-12) {
+                throw new Error('Matrix is singular and cannot be inverted.');
+            }
+            // Swap rows
+            [A[i], A[maxRow]] = [A[maxRow], A[i]];
+
+            // Normalize pivot
