@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Forecasting Engine**](./projects/anomaly-forecasting-engine/) | `Data Science` | Python / FastAPI | Predict future anomalies using Kalman filter and Bayesian inference. |
 | [**Unified Anomaly Dashboard**](./projects/unified-anomaly-dashboard/) | `Data Science` | TypeScript / React / Node | Real‑time dashboard visualizing and clustering anomalies across streams. |
 | [**Real‑Time Anomaly Detection Service**](./projects/real-time-anomaly-service/) | `Data Science` | TypeScript / Node.js | Streaming anomaly detection with Kalman filter and clustering. |
 | [**Advanced Engineering Project**](./projects/engineering-toolkit/) | `Data Science` | JavaScript | Production-grade modular engineering module. |
