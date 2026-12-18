@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Insight Scheduler**](./projects/anomaly-insight-scheduler/) | `Full-Stack` | TypeScript / Node.js / Redis | Schedules, caches, and rate‑limits insight pipelines for batch and real‑time runs. |
 | [**Anomaly Insight Aggregator**](./projects/anomaly-insight-aggregator/) | `Data Science` | TypeScript / Python | Aggregates, clusters, and prioritizes anomalies across services. |
 | [**Anomaly Alert Orchestrator**](./projects/anomaly-alert-orchestrator/) | `Full-Stack` | TypeScript / Node.js | Routes forecasts and detections to user-defined alerts with rate limiting and JWT auth. |
 | [**Anomaly Forecasting Engine**](./projects/anomaly-forecasting-engine/) | `Data Science` | Python / FastAPI | Predict future anomalies using Kalman filter and Bayesian inference. |
