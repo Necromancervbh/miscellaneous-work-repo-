@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Insight Real‑Time Gateway**](./projects/anomaly-insight-realtime-gateway/) | `Full‑Stack` | Node.js / TypeScript / WebSocket | Stream live anomaly scores via authenticated, rate‑limited WebSocket endpoints. |
 | [**Anomaly Insight End-to-End Pipeline**](./projects/anomaly-insight-pipeline/) | `Data Science` | TypeScript / Node.js / Python | Orchestrates smoothing, clustering, forecasting, and alerts for anomaly data. |
 | [**Anomaly Insight Explainer**](./projects/anomaly-insight-explainer/) | `Data Science` | TypeScript / Python | Generates natural language explanations for detected anomalies. |
 | [**Anomaly Insight Scheduler**](./projects/anomaly-insight-scheduler/) | `Full-Stack` | TypeScript / Node.js / Redis | Schedules, caches, and rate‑limits insight pipelines for batch and real‑time runs. |
