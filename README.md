@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Insight Dashboard API**](./projects/anomaly-insight-dashboard/) | `Full-Stack` | TypeScript / Node.js | Unified API for analytics, training, and explanations. |
 | [**Anomaly Insight Analytics Service**](./projects/anomaly-insight-analytics/) | `Data Science` | TypeScript / Node.js / Python | Aggregates model outputs, runs PCA & Bayesian scoring, exposes REST API. |
 | [**Anomaly Insight Model Trainer**](./projects/anomaly-insight-model-trainer/) | `Data Science` | Python / Scikit-learn | Train and evaluate anomaly detection models using Kalman filtering and clustering. |
 | [**Anomaly Insight Real‑Time Gateway**](./projects/anomaly-insight-realtime-gateway/) | `Full‑Stack` | Node.js / TypeScript / WebSocket | Stream live anomaly scores via authenticated, rate‑limited WebSocket endpoints. |
