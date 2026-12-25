@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Insight Orchestrator**](./projects/anomaly-insight-orchestrator/) | `Data Science` | TypeScript / Node.js | Coordinates alerts, analytics, and dashboards via unified API. |
 | [**Anomaly Insight Alerting Service**](./projects/anomaly-insight-alerting/) | `Data Science` | TypeScript / Node.js | Real‑time alerts from anomaly scores with configurable rules. |
 | [**Anomaly Insight Dashboard API**](./projects/anomaly-insight-dashboard/) | `Full-Stack` | TypeScript / Node.js | Unified API for analytics, training, and explanations. |
 | [**Anomaly Insight Analytics Service**](./projects/anomaly-insight-analytics/) | `Data Science` | TypeScript / Node.js / Python | Aggregates model outputs, runs PCA & Bayesian scoring, exposes REST API. |
