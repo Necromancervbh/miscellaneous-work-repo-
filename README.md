@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Realtime Anomaly Insight Service**](./projects/anomaly-insight-realtime/) | `Data Science` | Node.js / TypeScript / WebSocket | Live streaming anomaly detection with Kalman filter. |
 | [**Anomaly Insight Recommendation Engine**](./projects/anomaly-insight-recommender/) | `Data Science` | TypeScript / Node.js | Suggests remediation actions for detected anomalies. |
 | [**Anomaly Insight Orchestrator**](./projects/anomaly-insight-orchestrator/) | `Data Science` | TypeScript / Node.js | Coordinates alerts, analytics, and dashboards via unified API. |
 | [**Anomaly Insight Alerting Service**](./projects/anomaly-insight-alerting/) | `Data Science` | TypeScript / Node.js | Real‑time alerts from anomaly scores with configurable rules. |
