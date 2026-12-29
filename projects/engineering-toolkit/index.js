@@ -1,165 +1,210 @@
-'use strict';
+"use strict";
 
 /**
- * Utility functions for input validation.
+ * Advanced Engineering Project
+ * Provides utilities for basic structural analysis of beams.
+ *
+ * Mathematical formulas used:
+ * 1. Deflection of a simply supported beam with a central point load P:
+ *    δ = (P * L³) / (48 * E * I)
+ *    where:
+ *      P = point load (N)
+ *      L = span length (m)
+ *      E = Young's modulus (Pa)
+ *      I = second moment of area (m⁴)
+ *
+ * 2. Deflection of a simply supported beam with a uniformly distributed load w:
+ *    δ = (5 * w * L⁴) / (384 * E * I)
+ *    where:
+ *      w = load per unit length (N/m)
+ *
+ * 3. Bending stress at a distance y from the neutral axis:
+ *    σ = (M * y) / I
+ *    where:
+ *      M = bending moment (N·m)
+ *      y = distance from neutral axis (m)
+ *
+ * 4. Natural frequency of a simply supported beam (first mode):
+ *    f₁ = (1.875²) / (2π) * sqrt(E * I / (ρ * A * L⁴))
+ *    where:
+ *      ρ = material density (kg/m³)
+ *      A = cross‑sectional area (m²)
  */
-const Validation = {
-  /**
-   * Checks if a value is a finite number.
-   * @param {*} value - The value to check.
-   * @returns {boolean}
-   */
-  isNumber(value) {
-    return typeof value === 'number' && Number.isFinite(value);
-  },
 
-  /**
-   * Ensures a value is a positive finite number.
-   * @param {*} value - The value to validate.
-   * @param {string} name - Variable name for error messages.
-   * @throws {TypeError} If the value is not a positive number.
-   */
-  requirePositiveNumber(value, name) {
-    if (!this.isNumber(value) || value <= 0) {
-      throw new TypeError(`${name} must be a positive finite number. Received: ${value}`);
+class ValidationError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = "ValidationError";
     }
-  },
-
-  /**
-   * Ensures a value is a non‑negative finite number.
-   * @param {*} value - The value to validate.
-   * @param {string} name - Variable name for error messages.
-   * @throws {TypeError} If the value is not a non‑negative number.
-   */
-  requireNonNegativeNumber(value, name) {
-    if (!this.isNumber(value) || value < 0) {
-      throw new TypeError(`${name} must be a non‑negative finite number. Received: ${value}`);
-    }
-  },
-
-  /**
-   * Ensures a value is a function.
-   * @param {*} value - The value to validate.
-   * @param {string} name - Variable name for error messages.
-   * @throws {TypeError} If the value is not a function.
-   */
-  requireFunction(value, name) {
-    if (typeof value !== 'function') {
-      throw new TypeError(`${name} must be a function. Received type: ${typeof value}`);
-    }
-  }
-};
+}
 
 /**
- * Represents a prismatic beam under various loading conditions.
- * Supports simply supported beams with uniform distributed load (UDL) and
- * a single point load at the mid‑span.
- *
- * Formulas (Euler‑Bernoulli beam theory):
- *
- * 1. Shear force V(x) for UDL w:
- *    V(x) = w * (L/2 - x)                              (1)
- *
- * 2. Bending moment M(x) for UDL w:
- *    M(x) = w * x * (L - x) / 2                        (2)
- *
- * 3. Deflection y(x) for UDL w:
- *    y(x) = (w * x * (L³ - 2·L·x² + x³)) / (24·E·I)    (3)
- *
- * 4. Shear force V(x) for point load P at mid‑span:
- *    V(x) =  P/2   for x < L/2
- *          = -P/2   for x > L/2                      (4)
- *
- * 5. Bending moment M(x) for point load P at mid‑span:
- *    M(x) =  P·x/2               for x ≤ L/2
- *          =  P·(L - x)/2        for x ≥ L/2      (5)
- *
- * 6. Deflection y(x) for point load P at mid‑span:
- *    y(x) = (P·x·(L³ - 2·L·x² + x³)) / (48·E·I·L)   (6)
- *
- * 7. First natural frequency (cantilever approximation):
- *    f₁ = (1.875²) / (2π·L²) · √(E·I / (ρ·A))       (7)
+ * Validates that a value is a finite number greater than zero.
+ * @param {any} value - Value to validate.
+ * @param {string} name - Name of the parameter (for error messages).
+ * @throws {ValidationError}
+ */
+function validatePositiveNumber(value, name) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+        throw new ValidationError(`${name} must be a positive finite number. Received: ${value}`);
+    }
+}
+
+/**
+ * Represents a material with mechanical properties.
+ */
+class Material {
+    /**
+     * @param {Object} options
+     * @param {string} options.name - Human readable name.
+     * @param {number} options.youngModulus - Young's modulus E (Pa).
+     * @param {number} options.density - Density ρ (kg/m³).
+     */
+    constructor({ name, youngModulus, density }) {
+        if (typeof name !== "string" || name.trim() === "") {
+            throw new ValidationError("Material name must be a non‑empty string.");
+        }
+        validatePositiveNumber(youngModulus, "youngModulus");
+        validatePositiveNumber(density, "density");
+
+        this.name = name.trim();
+        this.E = youngModulus;
+        this.rho = density;
+    }
+}
+
+/**
+ * Represents a prismatic beam.
  */
 class Beam {
-  /**
-   * @param {Object} options
-   * @param {number} options.length - Length of the beam (m). Must be > 0.
-   * @param {number} options.modulusOfElasticity - Young's modulus E (Pa). Must be > 0.
-   * @param {number} options.momentOfInertia - Second moment of area I (m⁴). Must be > 0.
-   * @param {number} [options.area] - Cross‑sectional area A (m²). Required for frequency calculation.
-   * @param {number} [options.density] - Material density ρ (kg/m³). Required for frequency calculation.
-   * @param {Object} [options.load] - Load definition.
-   * @param {'udl'|'point'} [options.load.type] - 'udl' for uniform distributed load, 'point' for a single load.
-   * @param {number} [options.load.magnitude] - Load magnitude w (N/m) for UDL or P (N) for point load.
-   */
-  constructor(options) {
-    if (typeof options !== 'object' || options === null) {
-      throw new TypeError('Options must be a non‑null object.');
+    /**
+     * @param {Object} options
+     * @param {number} options.length - Span length L (m).
+     * @param {number} options.crossSectionArea - Area A (m²).
+     * @param {number} options.momentOfInertia - Second moment of area I (m⁴).
+     * @param {Material} options.material - Material instance.
+     */
+    constructor({ length, crossSectionArea, momentOfInertia, material }) {
+        validatePositiveNumber(length, "length");
+        validatePositiveNumber(crossSectionArea, "crossSectionArea");
+        validatePositiveNumber(momentOfInertia, "momentOfInertia");
+        if (!(material instanceof Material)) {
+            throw new ValidationError("material must be an instance of Material.");
+        }
+
+        this.L = length;
+        this.A = crossSectionArea;
+        this.I = momentOfInertia;
+        this.material = material;
     }
 
-    const {
-      length,
-      modulusOfElasticity,
-      momentOfInertia,
-      area,
-      density,
-      load = {}
-    } = options;
-
-    Validation.requirePositiveNumber(length, 'length');
-    Validation.requirePositiveNumber(modulusOfElasticity, 'modulusOfElasticity');
-    Validation.requirePositiveNumber(momentOfInertia, 'momentOfInertia');
-
-    if (area !== undefined) Validation.requirePositiveNumber(area, 'area');
-    if (density !== undefined) Validation.requirePositiveNumber(density, 'density');
-
-    this.L = length;
-    this.E = modulusOfElasticity;
-    this.I = momentOfInertia;
-    this.A = area; // optional
-    this.rho = density; // optional
-
-    // Load handling
-    const { type = 'udl', magnitude = 0 } = load;
-    if (!['udl', 'point'].includes(type)) {
-      throw new TypeError(`load.type must be either 'udl' or 'point'. Received: ${type}`);
-    }
-    Validation.requireNonNegativeNumber(magnitude, 'load.magnitude');
-
-    this.load = {
-      type,
-      magnitude
-    };
-  }
-
-  /**
-   * Validates that a position x lies within the beam domain [0, L].
-   * @param {number} x
-   * @throws {RangeError}
-   */
-  _assertPosition(x) {
-    if (!Validation.isNumber(x) || x < 0 || x > this.L) {
-      throw new RangeError(`Position x must be a number in the range [0, ${this.L}]. Received: ${x}`);
-    }
-  }
-
-  /**
-   * Shear force V(x) at position x.
-   * @param {number} x - Distance from the left support (m).
-   * @returns {number} Shear force in Newtons (N). Positive upward.
-   */
-  shearForceAt(x) {
-    this._assertPosition(x);
-    const { type, magnitude } = this.load;
-
-    if (type === 'udl') {
-      // V(x) = w * (L/2 - x)
-      return magnitude * (this.L / 2 - x);
+    /**
+     * Computes deflection under a central point load.
+     * @param {number} pointLoad - Load P (N).
+     * @returns {number} Deflection δ (m).
+     */
+    deflectionPointLoad(pointLoad) {
+        validatePositiveNumber(pointLoad, "pointLoad");
+        // δ = (P * L³) / (48 * E * I)
+        const { L, I, material } = this;
+        const δ = (pointLoad * Math.pow(L, 3)) / (48 * material.E * I);
+        return δ;
     }
 
-    // point load at mid‑span
-    const mid = this.L / 2;
-    if (x < mid) {
-      return magnitude / 2;
-    } else if (x > mid) {
-      return -magnitude / 2
+    /**
+     * Computes deflection under a uniformly distributed load.
+     * @param {number} uniformLoad - Load per unit length w (N/m).
+     * @returns {number} Deflection δ (m).
+     */
+    deflectionUniformLoad(uniformLoad) {
+        validatePositiveNumber(uniformLoad, "uniformLoad");
+        // δ = (5 * w * L⁴) / (384 * E * I)
+        const { L, I, material } = this;
+        const δ = (5 * uniformLoad * Math.pow(L, 4)) / (384 * material.E * I);
+        return δ;
+    }
+
+    /**
+     * Computes maximum bending stress for a given moment.
+     * @param {number} moment - Bending moment M (N·m).
+     * @param {number} distanceFromNeutralAxis - Distance y (m), must be ≤ c where c = h/2.
+     * @returns {number} Stress σ (Pa).
+     */
+    bendingStress(moment, distanceFromNeutralAxis) {
+        validatePositiveNumber(moment, "moment");
+        validatePositiveNumber(distanceFromNeutralAxis, "distanceFromNeutralAxis");
+        const { I } = this;
+        const σ = (moment * distanceFromNeutralAxis) / I;
+        return σ;
+    }
+
+    /**
+     * Computes the first natural frequency of the beam (simply supported).
+     * @returns {number} Frequency f₁ (Hz).
+     */
+    firstNaturalFrequency() {
+        const { L, I, A, material } = this;
+        // f₁ = (1.875²) / (2π) * sqrt(E * I / (ρ * A * L⁴))
+        const coeff = Math.pow(1.875, 2) / (2 * Math.PI);
+        const sqrtTerm = Math.sqrt((material.E * I) / (material.rho * A * Math.pow(L, 4)));
+        return coeff * sqrtTerm;
+    }
+
+    /**
+     * Returns a summary object with key properties.
+     * @returns {Object}
+     */
+    summary() {
+        return {
+            length: this.L,
+            area: this.A,
+            momentOfInertia: this.I,
+            material: this.material.name,
+            youngModulus: this.material.E,
+            density: this.material.rho,
+        };
+    }
+}
+
+/**
+ * Parses a JSON configuration and returns a Beam instance.
+ * Expected JSON schema:
+ * {
+ *   "length": number,
+ *   "crossSectionArea": number,
+ *   "momentOfInertia": number,
+ *   "material": {
+ *     "name": string,
+ *     "youngModulus": number,
+ *     "density": number
+ *   }
+ * }
+ *
+ * @param {string} jsonString - JSON string describing the beam.
+ * @returns {Beam}
+ * @throws {Error} If parsing fails or validation fails.
+ */
+function beamFromJSON(jsonString) {
+    let config;
+    try {
+        config = JSON.parse(jsonString);
+    } catch (e) {
+        throw new Error("Invalid JSON string.");
+    }
+
+    if (typeof config !== "object" || config === null) {
+        throw new ValidationError("Configuration must be an object.");
+    }
+
+    const { length, crossSectionArea, momentOfInertia, material } = config;
+
+    const mat = new Material({
+        name: material?.name,
+        youngModulus: material?.youngModulus,
+        density: material?.density,
+    });
+
+    return new Beam({
+        length,
+        crossSectionArea,
+        momentOfInertia
