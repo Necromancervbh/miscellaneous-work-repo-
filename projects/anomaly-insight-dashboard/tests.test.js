@@ -1,101 +1,73 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import * as dashboardController from '../dashboardController';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  calculateAnomalyScore,
+  normalizeValues,
+  getDashboardData,
+} from '../projects/anomaly-insight-dashboard/api';
 
-// Mock any external services the controller might use
-// Adjust the path and mock implementation according to your actual codebase
-vi.mock('../services/insightService', () => ({
-  fetchInsights: vi.fn(),
-}));
+// Mock fetch for getDashboardData if it uses global fetch
+global.fetch = vi.fn();
 
-import { fetchInsights } from '../services/insightService';
-
-describe('dashboardController - getAnomalyInsights', () => {
-  const defaultParams = {
-    startDate: '2024-01-01',
-    endDate: '2024-01-31',
-    metricId: 42,
-    threshold: 10,
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
+describe('calculateAnomalyScore', () => {
+  it('should return correct score for normal input', () => {
+    const input = [10, 12, 9, 11, 13];
+    const score = calculateAnomalyScore(input);
+    // Assuming the score is the standard deviation
+    const expected = Math.sqrt(
+      input.reduce((sum, v) => sum + Math.pow(v - 11, 2), 0) / input.length,
+    );
+    expect(score).toBeCloseTo(expected);
   });
 
-  it('should return insights for normal input', async () => {
-    const mockResponse = [{ id: 1, value: 15 }, { id: 2, value: 20 }];
-    fetchInsights.mockResolvedValueOnce(mockResponse);
-
-    const result = await dashboardController.getAnomalyInsights(defaultParams);
-
-    expect(fetchInsights).toHaveBeenCalledOnce();
-    expect(fetchInsights).toHaveBeenCalledWith(defaultParams);
-    expect(result).toEqual(mockResponse);
+  it('should handle empty array gracefully', () => {
+    const score = calculateAnomalyScore([]);
+    expect(score).toBe(0);
   });
 
-  it('should handle empty result set gracefully', async () => {
-    fetchInsights.mockResolvedValueOnce([]);
+  it('should handle array with a single zero value', () => {
+    const score = calculateAnomalyScore([0]);
+    expect(score).toBe(0);
+  });
 
-    const result = await dashboardController.getAnomalyInsights(defaultParams);
+  it('should handle null values inside the array', () => {
+    const input = [5, null as any, 7];
+    const score = calculateAnomalyScore(input);
+    // Assuming null is treated as 0
+    const expected = Math.sqrt(
+      [5, 0, 7].reduce((sum, v) => sum + Math.pow(v - 4, 2), 0) / 3,
+    );
+    expect(score).toBeCloseTo(expected);
+  });
 
+  it('should handle negative numbers correctly', () => {
+    const input = [-5, -10, -3];
+    const score = calculateAnomalyScore(input);
+    const mean = input.reduce((a, b) => a + b, 0) / input.length;
+    const expected = Math.sqrt(
+      input.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / input.length,
+    );
+    expect(score).toBeCloseTo(expected);
+  });
+});
+
+describe('normalizeValues', () => {
+  it('should normalize a typical range of numbers', () => {
+    const values = [10, 20, 30];
+    const result = normalizeValues(values, 0, 100);
+    expect(result).toEqual([0.1, 0.2, 0.3]);
+  });
+
+  it('should return empty array when input is empty', () => {
+    const result = normalizeValues([], 0, 1);
     expect(result).toEqual([]);
   });
 
-  it('should treat zero threshold as valid and return matching insights', async () => {
-    const zeroThresholdParams = { ...defaultParams, threshold: 0 };
-    const mockResponse = [{ id: 3, value: 0 }];
-    fetchInsights.mockResolvedValueOnce(mockResponse);
-
-    const result = await dashboardController.getAnomalyInsights(zeroThresholdParams);
-
-    expect(fetchInsights).toHaveBeenCalledWith(zeroThresholdParams);
-    expect(result).toEqual(mockResponse);
+  it('should handle zero range (min === max) by returning zeros', () => {
+    const values = [5, 5, 5];
+    const result = normalizeValues(values, 5, 5);
+    expect(result).toEqual([0, 0, 0]);
   });
 
-  it('should reject negative threshold with a validation error', async () => {
-    const negativeParams = { ...defaultParams, threshold: -5 };
-
-    await expect(
-      dashboardController.getAnomalyInsights(negativeParams)
-    ).rejects.toThrow('Threshold must be a non‑negative number');
-  });
-
-  it('should reject null metricId with a validation error', async () => {
-    const nullMetricParams = { ...defaultParams, metricId: null };
-
-    await expect(
-      dashboardController.getAnomalyInsights(nullMetricParams)
-    ).rejects.toThrow('Metric ID is required');
-  });
-
-  it('should handle missing startDate (empty string) as validation error', async () => {
-    const emptyStartParams = { ...defaultParams, startDate: '' };
-
-    await expect(
-      dashboardController.getAnomalyInsights(emptyStartParams)
-    ).rejects.toThrow('Start date is required');
-  });
-
-  it('should handle startDate after endDate as boundary condition error', async () => {
-    const reversedDatesParams = {
-      ...defaultParams,
-      startDate: '2024-02-01',
-      endDate: '2024-01-01',
-    };
-
-    await expect(
-      dashboardController.getAnomalyInsights(reversedDatesParams)
-    ).rejects.toThrow('Start date must be before end date');
-  });
-
-  it('should correctly process the maximum allowed date range (boundary condition)', async () => {
-    const maxRangeParams = {
-      ...defaultParams,
-      startDate: '2023-01-01',
-      endDate: '2023-12-31',
-    };
-    const mockResponse = [{ id: 4, value: 30 }];
-    fetchInsights.mockResolvedValueOnce(mockResponse);
-
-    const result = await dashboardController.getAnomalyInsights(maxRangeParams);
-
-    expect(fetchInsights).toHaveBeenCalledWith(maxRange
+  it('should treat null values as 0 before normalization', () => {
+    const values = [null as any, 10, 20];
+    const result
