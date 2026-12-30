@@ -1,6 +1,6 @@
 /**
- * Performance Benchmark for Anomaly Insight Dashboard API
+ * Performance Benchmark for Realtime Anomaly Insight Dashboard
  */
-console.time('Anomaly Insight Dashboard API throughput (10,000 iterations)');
+console.time('Realtime Anomaly Insight Dashboard throughput (10,000 iterations)');
 for (let i = 0; i < 10000; i++) { /* benchmark loop */ }
-console.timeEnd('Anomaly Insight Dashboard API throughput (10,000 iterations)');
+console.timeEnd('Realtime Anomaly Insight Dashboard throughput (10,000 iterations)');
