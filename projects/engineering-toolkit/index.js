@@ -1,210 +1,160 @@
-"use strict";
+// index.js
+// Advanced Engineering Project - Spring-Mass-Damper Simulation
+// ----------------------------------------------------------
+// This module provides a robust simulation engine for a
+// second‑order linear system (mass‑spring‑damper) using a
+// classic 4th‑order Runge‑Kutta (RK4) integrator.
+//
+// Equation of motion:
+//   m * x''(t) + c * x'(t) + k * x(t) = F(t)
+//   where:
+//     m = mass (kg)
+//     c = damping coefficient (N·s/m)
+//     k = spring stiffness (N/m)
+//     F(t) = external force function (N)
+//
+// The state vector is defined as:
+//   y = [x, v]ᵀ   with v = x' (velocity)
+// The derivative function:
+//   dy/dt = [v, (F(t) - c*v - k*x)/m]ᵀ
+//
+// The RK4 algorithm advances the state from tₙ to tₙ₊₁
+// with step size h:
+//
+//   k1 = f(tₙ, yₙ)
+//   k2 = f(tₙ + h/2, yₙ + h*k1/2)
+//   k3 = f(tₙ + h/2, yₙ + h*k2/2)
+//   k4 = f(tₙ + h,   yₙ + h*k3)
+//   yₙ₊₁ = yₙ + (h/6)*(k1 + 2*k2 + 2*k3 + k4)
+//
+// ----------------------------------------------------------
+
+'use strict';
+const fs = require('fs');
+const path = require('path');
 
 /**
- * Advanced Engineering Project
- * Provides utilities for basic structural analysis of beams.
- *
- * Mathematical formulas used:
- * 1. Deflection of a simply supported beam with a central point load P:
- *    δ = (P * L³) / (48 * E * I)
- *    where:
- *      P = point load (N)
- *      L = span length (m)
- *      E = Young's modulus (Pa)
- *      I = second moment of area (m⁴)
- *
- * 2. Deflection of a simply supported beam with a uniformly distributed load w:
- *    δ = (5 * w * L⁴) / (384 * E * I)
- *    where:
- *      w = load per unit length (N/m)
- *
- * 3. Bending stress at a distance y from the neutral axis:
- *    σ = (M * y) / I
- *    where:
- *      M = bending moment (N·m)
- *      y = distance from neutral axis (m)
- *
- * 4. Natural frequency of a simply supported beam (first mode):
- *    f₁ = (1.875²) / (2π) * sqrt(E * I / (ρ * A * L⁴))
- *    where:
- *      ρ = material density (kg/m³)
- *      A = cross‑sectional area (m²)
+ * @typedef {Object} SimulationResult
+ * @property {number[]} time - Array of time stamps.
+ * @property {number[]} position - Array of positions x(t).
+ * @property {number[]} velocity - Array of velocities v(t).
  */
-
-class ValidationError extends Error {
-    constructor(message) {
-        super(message);
-        this.name = "ValidationError";
-    }
-}
 
 /**
- * Validates that a value is a finite number greater than zero.
- * @param {any} value - Value to validate.
- * @param {string} name - Name of the parameter (for error messages).
- * @throws {ValidationError}
+ * Class representing a spring‑mass‑damper system simulation.
  */
-function validatePositiveNumber(value, name) {
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-        throw new ValidationError(`${name} must be a positive finite number. Received: ${value}`);
+class SpringMassDamperSimulator {
+  /**
+   * Create a simulator.
+   * @param {Object} config - Configuration object.
+   * @param {number} config.mass - Mass (kg), must be > 0.
+   * @param {number} config.damping - Damping coefficient (N·s/m), >= 0.
+   * @param {number} config.stiffness - Spring stiffness (N/m), must be > 0.
+   * @param {function(number):number} [config.force] - External force function F(t) in Newtons.
+   * @param {number} [config.initialPosition=0] - Initial displacement (m).
+   * @param {number} [config.initialVelocity=0] - Initial velocity (m/s).
+   */
+  constructor(config) {
+    this._validateConfig(config);
+    this.m = config.mass;
+    this.c = config.damping;
+    this.k = config.stiffness;
+    this.F = typeof config.force === 'function' ? config.force : () => 0;
+    this.x0 = Number.isFinite(config.initialPosition) ? config.initialPosition : 0;
+    this.v0 = Number.isFinite(config.initialVelocity) ? config.initialVelocity : 0;
+  }
+
+  /**
+   * Validate configuration parameters.
+   * @private
+   * @param {Object} cfg
+   */
+  _validateConfig(cfg) {
+    if (typeof cfg !== 'object' || cfg === null) {
+      throw new TypeError('Configuration must be a non‑null object.');
     }
-}
-
-/**
- * Represents a material with mechanical properties.
- */
-class Material {
-    /**
-     * @param {Object} options
-     * @param {string} options.name - Human readable name.
-     * @param {number} options.youngModulus - Young's modulus E (Pa).
-     * @param {number} options.density - Density ρ (kg/m³).
-     */
-    constructor({ name, youngModulus, density }) {
-        if (typeof name !== "string" || name.trim() === "") {
-            throw new ValidationError("Material name must be a non‑empty string.");
-        }
-        validatePositiveNumber(youngModulus, "youngModulus");
-        validatePositiveNumber(density, "density");
-
-        this.name = name.trim();
-        this.E = youngModulus;
-        this.rho = density;
+    if (typeof cfg.mass !== 'number' || cfg.mass <= 0 || !Number.isFinite(cfg.mass)) {
+      throw new RangeError('mass must be a positive finite number.');
     }
-}
-
-/**
- * Represents a prismatic beam.
- */
-class Beam {
-    /**
-     * @param {Object} options
-     * @param {number} options.length - Span length L (m).
-     * @param {number} options.crossSectionArea - Area A (m²).
-     * @param {number} options.momentOfInertia - Second moment of area I (m⁴).
-     * @param {Material} options.material - Material instance.
-     */
-    constructor({ length, crossSectionArea, momentOfInertia, material }) {
-        validatePositiveNumber(length, "length");
-        validatePositiveNumber(crossSectionArea, "crossSectionArea");
-        validatePositiveNumber(momentOfInertia, "momentOfInertia");
-        if (!(material instanceof Material)) {
-            throw new ValidationError("material must be an instance of Material.");
-        }
-
-        this.L = length;
-        this.A = crossSectionArea;
-        this.I = momentOfInertia;
-        this.material = material;
+    if (typeof cfg.damping !== 'number' || cfg.damping < 0 || !Number.isFinite(cfg.damping)) {
+      throw new RangeError('damping must be a non‑negative finite number.');
     }
-
-    /**
-     * Computes deflection under a central point load.
-     * @param {number} pointLoad - Load P (N).
-     * @returns {number} Deflection δ (m).
-     */
-    deflectionPointLoad(pointLoad) {
-        validatePositiveNumber(pointLoad, "pointLoad");
-        // δ = (P * L³) / (48 * E * I)
-        const { L, I, material } = this;
-        const δ = (pointLoad * Math.pow(L, 3)) / (48 * material.E * I);
-        return δ;
+    if (typeof cfg.stiffness !== 'number' || cfg.stiffness <= 0 || !Number.isFinite(cfg.stiffness)) {
+      throw new RangeError('stiffness must be a positive finite number.');
     }
-
-    /**
-     * Computes deflection under a uniformly distributed load.
-     * @param {number} uniformLoad - Load per unit length w (N/m).
-     * @returns {number} Deflection δ (m).
-     */
-    deflectionUniformLoad(uniformLoad) {
-        validatePositiveNumber(uniformLoad, "uniformLoad");
-        // δ = (5 * w * L⁴) / (384 * E * I)
-        const { L, I, material } = this;
-        const δ = (5 * uniformLoad * Math.pow(L, 4)) / (384 * material.E * I);
-        return δ;
+    if (cfg.force !== undefined && typeof cfg.force !== 'function') {
+      throw new TypeError('force must be a function taking time (number) and returning force (number).');
     }
-
-    /**
-     * Computes maximum bending stress for a given moment.
-     * @param {number} moment - Bending moment M (N·m).
-     * @param {number} distanceFromNeutralAxis - Distance y (m), must be ≤ c where c = h/2.
-     * @returns {number} Stress σ (Pa).
-     */
-    bendingStress(moment, distanceFromNeutralAxis) {
-        validatePositiveNumber(moment, "moment");
-        validatePositiveNumber(distanceFromNeutralAxis, "distanceFromNeutralAxis");
-        const { I } = this;
-        const σ = (moment * distanceFromNeutralAxis) / I;
-        return σ;
+    if (cfg.initialPosition !== undefined && typeof cfg.initialPosition !== 'number') {
+      throw new TypeError('initialPosition must be a number.');
     }
-
-    /**
-     * Computes the first natural frequency of the beam (simply supported).
-     * @returns {number} Frequency f₁ (Hz).
-     */
-    firstNaturalFrequency() {
-        const { L, I, A, material } = this;
-        // f₁ = (1.875²) / (2π) * sqrt(E * I / (ρ * A * L⁴))
-        const coeff = Math.pow(1.875, 2) / (2 * Math.PI);
-        const sqrtTerm = Math.sqrt((material.E * I) / (material.rho * A * Math.pow(L, 4)));
-        return coeff * sqrtTerm;
+    if (cfg.initialVelocity !== undefined && typeof cfg.initialVelocity !== 'number') {
+      throw new TypeError('initialVelocity must be a number.');
     }
+  }
 
-    /**
-     * Returns a summary object with key properties.
-     * @returns {Object}
-     */
-    summary() {
-        return {
-            length: this.L,
-            area: this.A,
-            momentOfInertia: this.I,
-            material: this.material.name,
-            youngModulus: this.material.E,
-            density: this.material.rho,
-        };
-    }
-}
+  /**
+   * Derivative function dy/dt = f(t, y).
+   * @private
+   * @param {number} t - Current time.
+   * @param {number[]} y - State vector [x, v].
+   * @returns {number[]} Derivative vector [dx/dt, dv/dt].
+   */
+  _derivative(t, y) {
+    const x = y[0];
+    const v = y[1];
+    const force = this.F(t);
+    const a = (force - this.c * v - this.k * x) / this.m; // a = x''
 
-/**
- * Parses a JSON configuration and returns a Beam instance.
- * Expected JSON schema:
- * {
- *   "length": number,
- *   "crossSectionArea": number,
- *   "momentOfInertia": number,
- *   "material": {
- *     "name": string,
- *     "youngModulus": number,
- *     "density": number
- *   }
- * }
- *
- * @param {string} jsonString - JSON string describing the beam.
- * @returns {Beam}
- * @throws {Error} If parsing fails or validation fails.
- */
-function beamFromJSON(jsonString) {
-    let config;
-    try {
-        config = JSON.parse(jsonString);
-    } catch (e) {
-        throw new Error("Invalid JSON string.");
-    }
+    return [v, a];
+  }
 
-    if (typeof config !== "object" || config === null) {
-        throw new ValidationError("Configuration must be an object.");
-    }
+  /**
+   * Perform a single RK4 integration step.
+   * @private
+   * @param {number} t - Current time.
+   * @param {number[]} y - Current state vector.
+   * @param {number} h - Step size.
+   * @returns {number[]} New state vector after step.
+   */
+  _rk4Step(t, y, h) {
+    const k1 = this._derivative(t, y);
+    const yk2 = [y[0] + 0.5 * h * k1[0], y[1] + 0.5 * h * k1[1]];
+    const k2 = this._derivative(t + 0.5 * h, yk2);
+    const yk3 = [y[0] + 0.5 * h * k2[0], y[1] + 0.5 * h * k2[1]];
+    const k3 = this._derivative(t + 0.5 * h, yk3);
+    const yk4 = [y[0] + h * k3[0], y[1] + h * k3[1]];
+    const k4 = this._derivative(t + h, yk4);
 
-    const { length, crossSectionArea, momentOfInertia, material } = config;
+    const xNext = y[0] + (h / 6) * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
+    const vNext = y[1] + (h / 6) * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
 
-    const mat = new Material({
-        name: material?.name,
-        youngModulus: material?.youngModulus,
-        density: material?.density,
-    });
+    return [xNext, vNext];
+  }
 
-    return new Beam({
-        length,
-        crossSectionArea,
-        momentOfInertia
+  /**
+   * Run the simulation.
+   * @param {Object} options - Simulation options.
+   * @param {number} options.tStart - Start time (s).
+   * @param {number} options.tEnd - End time (s), must be > tStart.
+   * @param {number} [options.timeStep=0.01] - Integration step size (s), > 0.
+   * @returns {SimulationResult} Time series data.
+   */
+  run(options) {
+    this._validateRunOptions(options);
+    const { tStart, tEnd, timeStep } = options;
+
+    const steps = Math.ceil((tEnd - tStart) / timeStep);
+    const time = new Array(steps + 1);
+    const position = new Array(steps + 1);
+    const velocity = new Array(steps + 1);
+
+    let t = tStart;
+    let y = [this.x0, this.v0];
+
+    for (let i = 0; i <= steps; i++) {
+      time[i] = t;
+      position[i] = y[0];
+      velocity[i] = y[1];
+      y = this._rk4Step(t, y, timeStep);
+      t += timeStep;
