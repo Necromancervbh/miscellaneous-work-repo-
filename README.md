@@ -10,6 +10,7 @@ All projects are organized in individual self-contained folders inside [`project
 
 | Project | Category | Tech / Stack | Description |
 | :--- | :--- | :--- | :--- |
+| [**Anomaly Insight Recommendation Engine**](./projects/anomaly-insight-ml-recommender/) | `Data Science` | TypeScript / Node.js | Suggests corrective actions for detected anomalies using Bayesian inference. |
 | [**Anomaly Insight ML Pipeline**](./projects/anomaly-insight-ml-pipeline/) | `Data Science` | TypeScript / Node.js | End‑to‑end pipeline orchestrating data ingestion, preprocessing, and model serving. |
 | [**Anomaly Insight ML Orchestrator**](./projects/anomaly-insight-ml-orchestrator/) | `Data Science` | Node.js / TypeScript | Coordinates ML services, adds Bayesian inference and pipeline orchestration. |
 | [**Anomaly Insight ML Service**](./projects/anomaly-insight-ml-service/) | `Data Science` | TypeScript / Node.js / TensorFlow.js | ML microservice for real‑time anomaly detection using Kalman filter and DBSCAN. |
